@@ -117,21 +117,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleIncomingIntent(intent)
+        if (savedInstanceState == null) handleIncomingIntent(intent)
 
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-            LaunchedEffect(uiState.currentScreen, uiState.activeNoteId) {
-                // Keep state consistent when an editor note is removed externally
-                if (uiState.currentScreen == AppScreen.EDITOR &&
-                    uiState.isReady &&
-                    uiState.activeNoteId != null &&
-                    uiState.notes.isNotEmpty() &&
-                    uiState.activeNote == null
-                ) {
-                    viewModel.navigateHome()
-                }
+            val editorId = uiState.activeNoteId
+            val missingNote = editorId != null && uiState.activeNote == null
+            LaunchedEffect(editorId, missingNote) {
+                if (editorId != null && missingNote) viewModel.closeIfDeleted(editorId)
             }
 
             MarkdownNoteTheme(themeMode = uiState.themeMode) {

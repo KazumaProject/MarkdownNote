@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -30,7 +31,8 @@ data class SnackbarEvent(
     val id: Long = System.currentTimeMillis(),
     val message: String,
     val undoNoteId: String? = null,
-    val previousStatus: NoteStatus? = null
+    val previousStatus: NoteStatus? = null,
+    val wasBookmarked: Boolean = false
 )
 
 data class EmojiCount(
@@ -237,7 +239,15 @@ class MainViewModel @Inject constructor(
         )
     }
 
+    suspend fun closeIfDeleted(noteId: String) {
+        // A just-created note can reach navigation before Room updates the list.
+        if (noteRepository.getNoteById(noteId) == null && navEditorState.value.activeNoteId == noteId) {
+            navigateHome()
+        }
+    }
+
     fun openNote(noteId: String, initialMode: EditorMode = EditorMode.PREVIEW) {
+        flushPendingSave()
         viewModelScope.launch {
             val note = noteRepository.getNoteById(noteId) ?: return@launch
             createdEmptyNoteId = null
@@ -256,6 +266,7 @@ class MainViewModel @Inject constructor(
         isQuickSticky: Boolean = false,
         initialBody: String? = null
     ) {
+        flushPendingSave()
         viewModelScope.launch {
             val palette = listOf(
                 StickyColor.CREAM,
@@ -305,29 +316,33 @@ class MainViewModel @Inject constructor(
             createdEmptyNoteId = null
         }
         saveJob?.cancel()
-        saveJob = viewModelScope.launch(Dispatchers.IO) {
+        saveJob = viewModelScope.launch {
             delay(320L)
-            noteRepository.updateBody(id, newBody)
-            val latest = navEditorState.value
-            if (latest.activeNoteId == id && latest.activeNoteDraftBody == newBody) {
-                navEditorState.value = latest.copy(isDirty = false, saveStatusText = "Saved")
-            }
+            saveJob = null
+            persistDraft()
         }
     }
 
     fun flushPendingSave() {
-        val current = navEditorState.value
-        val id = current.activeNoteId ?: return
-        if (!current.isDirty) return
-        val draftBody = current.activeNoteDraftBody
+        if (saveJob == null) return
         saveJob?.cancel()
         saveJob = null
-        navEditorState.value = current.copy(isDirty = false, saveStatusText = "Saved")
-        viewModelScope.launch(Dispatchers.IO) {
-            val existing = noteRepository.getNoteById(id) ?: return@launch
-            if (existing.body != draftBody) {
-                noteRepository.updateBody(id, draftBody)
-            }
+        viewModelScope.launch { persistDraft() }
+    }
+
+    private suspend fun persistDraft() {
+        val current = navEditorState.value
+        val id = current.activeNoteId ?: return
+        val body = current.activeNoteDraftBody
+        val previous = uiState.value.activeNote?.body
+        noteRepository.updateBody(id, body)
+        // Keep edits authoritative while Room is still emitting the previous snapshot.
+        uiState.first {
+            it.activeNoteId != id || it.activeNote?.body == body || it.activeNote?.body != previous
+        }
+        val latest = navEditorState.value
+        if (latest.activeNoteId == id && latest.activeNoteDraftBody == body && saveJob == null) {
+            navEditorState.value = latest.copy(isDirty = false, saveStatusText = "Saved")
         }
     }
 
@@ -335,21 +350,15 @@ class MainViewModel @Inject constructor(
         val current = navEditorState.value
         val id = current.activeNoteId ?: return
         val draftBody = current.activeNoteDraftBody
-        val wasDirty = current.isDirty
-        saveJob?.cancel()
-        saveJob = null
-        val shouldDeleteEmpty = createdEmptyNoteId == id && draftBody.isBlank()
-        createdEmptyNoteId = null
-        viewModelScope.launch(Dispatchers.IO) {
-            if (shouldDeleteEmpty) {
-                noteRepository.deleteNotePermanently(id)
-            } else if (wasDirty) {
-                val existing = noteRepository.getNoteById(id)
-                if (existing != null && existing.body != draftBody) {
-                    noteRepository.updateBody(id, draftBody)
-                }
-            }
+        if (createdEmptyNoteId == id && draftBody.isBlank()) {
+            saveJob?.cancel()
+            saveJob = null
+            // A floating editor may have filled this note since it was created.
+            viewModelScope.launch { noteRepository.discardEmptyNote(id, draftBody) }
+        } else {
+            flushPendingSave()
         }
+        createdEmptyNoteId = null
     }
 
     fun updateNoteEmoji(noteId: String, unicode: Int) {
@@ -381,9 +390,6 @@ class MainViewModel @Inject constructor(
     fun toggleTaskByOccurrence(noteId: String, occurrenceIndex: Int) {
         val current = navEditorState.value
         if (current.activeNoteId == noteId) {
-            // Cancel pending debounce so it can never revert the checkbox toggle
-            saveJob?.cancel()
-            saveJob = null
             val latestDbBody = uiState.value.notes.firstOrNull { it.id == noteId }?.body
             val updated = NoteEditorStateReducer.applyTaskToggle(
                 isDirty = current.isDirty,
@@ -391,14 +397,8 @@ class MainViewModel @Inject constructor(
                 latestDbBody = latestDbBody,
                 occurrenceIndex = occurrenceIndex
             )
-            navEditorState.value = current.copy(
-                activeNoteDraftBody = updated,
-                isDirty = false,
-                saveStatusText = "Saved"
-            )
-            viewModelScope.launch(Dispatchers.IO) {
-                noteRepository.updateBody(noteId, updated)
-            }
+            onEditorBodyChanged(updated)
+            flushPendingSave()
         } else {
             viewModelScope.launch(Dispatchers.IO) {
                 noteRepository.toggleTaskAtOccurrence(noteId, occurrenceIndex)
@@ -407,16 +407,14 @@ class MainViewModel @Inject constructor(
     }
 
     fun moveToTrash(noteId: String, fromEditor: Boolean = false) {
-        if (fromEditor) {
-            saveJob?.cancel()
-            saveJob = null
-        }
-        viewModelScope.launch(Dispatchers.IO) {
+        if (fromEditor) flushPendingSave()
+        viewModelScope.launch {
             val note = noteRepository.getNoteById(noteId) ?: return@launch
             val prevStatus = note.noteStatus
             noteRepository.updateStatus(noteId, NoteStatus.TRASH)
             noteRepository.updateBookmarked(noteId, false)
-            if (fromEditor) {
+            if (fromEditor && navEditorState.value.activeNoteId == noteId) {
+                createdEmptyNoteId = null
                 navEditorState.value = navEditorState.value.copy(
                     currentScreen = AppScreen.HOME,
                     activeNoteId = null,
@@ -427,13 +425,15 @@ class MainViewModel @Inject constructor(
             snackbarState.value = SnackbarEvent(
                 message = "\"$title\" moved to Trash",
                 undoNoteId = noteId,
-                previousStatus = prevStatus
+                previousStatus = prevStatus,
+                wasBookmarked = note.isBookmarked
             )
         }
     }
 
-    fun restoreNote(noteId: String, status: NoteStatus = NoteStatus.ACTIVE) {
+    fun restoreNote(noteId: String, status: NoteStatus = NoteStatus.ACTIVE, wasBookmarked: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
+            if (wasBookmarked) noteRepository.updateBookmarked(noteId, true)
             noteRepository.updateStatus(noteId, status)
             snackbarState.value = SnackbarEvent(message = "Note restored")
         }
@@ -451,7 +451,7 @@ class MainViewModel @Inject constructor(
         snackbarState.value = null
         val id = event.undoNoteId ?: return
         val prev = event.previousStatus ?: NoteStatus.ACTIVE
-        restoreNote(id, prev)
+        restoreNote(id, prev, event.wasBookmarked)
     }
 
     fun dismissSnackbar() {

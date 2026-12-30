@@ -29,6 +29,9 @@ interface UnifiedNoteDao {
     @Query("DELETE FROM notes WHERE id = :id")
     suspend fun deleteNoteById(id: String)
 
+    @Query("DELETE FROM notes WHERE id = :id AND (body = '' OR body = :blankDraft)")
+    suspend fun discardEmptyNote(id: String, blankDraft: String): Int
+
     @Query("UPDATE notes SET body = :body, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateBody(id: String, body: String, updatedAt: Long)
 

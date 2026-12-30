@@ -102,6 +102,11 @@ class NoteRepository @Inject constructor(
         notifyWidgets()
     }
 
+    suspend fun discardEmptyNote(id: String, blankDraft: String) {
+        require(blankDraft.isBlank())
+        if (unifiedNoteDao.discardEmptyNote(id, blankDraft) != 0) notifyWidgets()
+    }
+
     suspend fun toggleTaskAtLine(id: String, lineIndex: Int) {
         val current = unifiedNoteDao.getNoteById(id) ?: return
         val updated = MarkdownUtils.toggleTaskAtLine(current.body, lineIndex)
