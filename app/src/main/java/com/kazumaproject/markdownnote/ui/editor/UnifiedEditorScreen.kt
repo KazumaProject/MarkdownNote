@@ -9,15 +9,18 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,11 +31,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as emojiGridItems
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -57,22 +57,23 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.kazumaproject.emojipicker.other.Constants as EmojiConstants
 import com.kazumaproject.markdownnote.R
 import com.kazumaproject.markdownnote.database.v2.UnifiedNoteEntity
@@ -82,9 +83,12 @@ import com.kazumaproject.markdownnote.model.StickyColor
 import com.kazumaproject.markdownnote.other.MarkdownUtils
 import com.kazumaproject.markdownnote.other.MarkdownUtils.MarkdownFormatAction
 import com.kazumaproject.markdownnote.ui.components.MarkwonPreview
+import com.kazumaproject.markdownnote.ui.components.rememberMarkdownPreview
 import com.kazumaproject.markdownnote.ui.theme.LocalStickyPalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun UnifiedEditorScreen(
     note: UnifiedNoteEntity,
@@ -124,6 +128,25 @@ fun UnifiedEditorScreen(
         }
     }
 
+    val onEdit: (TextFieldValue) -> Unit = { updated ->
+        val changed = updated.text != textFieldValue.text
+        textFieldValue = updated
+        if (changed) onBodyChange(updated.text)
+    }
+
+    val body = textFieldValue.text
+    val preview = if (editorMode == EditorMode.EDIT) null else key(note.id, markwon) {
+        rememberMarkdownPreview(markwon, body)
+    }
+    // A task index belongs to one revision of the source. Ignore taps on an old preview.
+    val toggleTask = onToggleTaskOccurrence.takeIf { preview?.source == body }
+
+    // A floating IME can show its compact input strip over the toolbar while
+    // reporting zero bottom inset. Use the target so normal keyboard animations
+    // that start at zero still rely on imePadding.
+    val floatingIme = WindowInsets.isImeVisible &&
+        WindowInsets.imeAnimationTarget.getBottom(LocalDensity.current) == 0
+
     var showEmojiSheet by remember { mutableStateOf(false) }
     var showColorBar by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
@@ -135,6 +158,7 @@ fun UnifiedEditorScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
+            .padding(bottom = if (floatingIme) 80.dp else 0.dp)
     ) {
         // Unified Header Bar
         Row(
@@ -347,7 +371,10 @@ fun UnifiedEditorScreen(
                     color = tokens.subContent
                 )
             }
-            val stats = remember(textFieldValue.text) { MarkdownUtils.countTasks(textFieldValue.text) }
+            var stats by remember(note.id) { mutableStateOf(MarkdownUtils.TaskStats(0, 0)) }
+            LaunchedEffect(note.id, body) {
+                stats = withContext(Dispatchers.Default) { MarkdownUtils.countTasks(body) }
+            }
             if (stats.total > 0) {
                 Text(
                     text = "✓ ${stats.done}/${stats.total}",
@@ -365,113 +392,45 @@ fun UnifiedEditorScreen(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-            val isWide = maxWidth >= 600.dp
+            // Keep the same editor when splitting the screen, including its layout,
+            // selection, scroll position and IME connection.
+            val split = editorMode == EditorMode.SPLIT
+            val sideBySide = split && maxWidth >= 600.dp
+            val pane = Modifier
+                .fillMaxWidth(if (sideBySide) 0.5f else 1f)
+                .fillMaxHeight(if (split && !sideBySide) 0.5f else 1f)
 
-            when (editorMode) {
-                EditorMode.EDIT -> {
-                    EditorTextArea(
-                        value = textFieldValue,
-                        onValueChange = {
-                            textFieldValue = it
-                            onBodyChange(it.text)
-                        },
+            if (editorMode != EditorMode.PREVIEW) {
+                EditorTextArea(
+                    value = textFieldValue,
+                    onValueChange = onEdit,
+                    textColor = tokens.content,
+                    hintColor = tokens.subContent,
+                    cursorColor = tokens.accent,
+                    modifier = pane.align(Alignment.TopStart)
+                )
+            }
+            if (editorMode != EditorMode.EDIT) {
+                val padding = when {
+                    sideBySide -> PaddingValues(14.dp)
+                    split -> PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+                    else -> PaddingValues(horizontal = 18.dp, vertical = 14.dp)
+                }
+                Box(modifier = pane.align(Alignment.BottomEnd).padding(padding)) {
+                    MarkwonPreview(
+                        markwon = markwon,
+                        preview = preview,
                         textColor = tokens.content,
-                        hintColor = tokens.subContent,
-                        cursorColor = tokens.accent,
+                        linkColor = tokens.accent,
+                        onToggleTask = toggleTask,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
-                EditorMode.PREVIEW -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 18.dp, vertical = 14.dp)
-                    ) {
-                        MarkwonPreview(
-                            markwon = markwon,
-                            markdown = textFieldValue.text,
-                            textColor = tokens.content,
-                            linkColor = tokens.accent,
-                            onToggleTask = onToggleTaskOccurrence,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-                EditorMode.SPLIT -> {
-                    if (isWide) {
-                        Row(modifier = Modifier.fillMaxSize()) {
-                            EditorTextArea(
-                                value = textFieldValue,
-                                onValueChange = {
-                                    textFieldValue = it
-                                    onBodyChange(it.text)
-                                },
-                                textColor = tokens.content,
-                                hintColor = tokens.subContent,
-                                cursorColor = tokens.accent,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .width(1.dp)
-                                    .fillMaxHeight()
-                                    .background(tokens.border)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(14.dp)
-                            ) {
-                                MarkwonPreview(
-                                    markwon = markwon,
-                                    markdown = textFieldValue.text,
-                                    textColor = tokens.content,
-                                    linkColor = tokens.accent,
-                                    onToggleTask = onToggleTaskOccurrence,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-                    } else {
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            EditorTextArea(
-                                value = textFieldValue,
-                                onValueChange = {
-                                    textFieldValue = it
-                                    onBodyChange(it.text)
-                                },
-                                textColor = tokens.content,
-                                hintColor = tokens.subContent,
-                                cursorColor = tokens.accent,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth()
-                            )
-                            HorizontalDivider(color = tokens.border)
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth()
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(horizontal = 16.dp, vertical = 10.dp)
-                            ) {
-                                MarkwonPreview(
-                                    markwon = markwon,
-                                    markdown = textFieldValue.text,
-                                    textColor = tokens.content,
-                                    linkColor = tokens.accent,
-                                    onToggleTask = onToggleTaskOccurrence,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-                    }
-                }
+            }
+            if (sideBySide) {
+                Box(Modifier.align(Alignment.Center).width(1.dp).fillMaxHeight().background(tokens.border))
+            } else if (split) {
+                HorizontalDivider(modifier = Modifier.align(Alignment.Center), color = tokens.border)
             }
         }
 
@@ -576,36 +535,17 @@ private fun EditorTextArea(
     cursorColor: androidx.compose.ui.graphics.Color,
     modifier: Modifier = Modifier
 ) {
-    Box(
-        modifier = modifier
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 14.dp)
-    ) {
-        if (value.text.isEmpty()) {
-            Text(
-                text = stringResource(R.string.markdown_hint),
-                style = TextStyle(
-                    color = hintColor.copy(alpha = 0.7f),
-                    fontSize = 15.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-            )
-        }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            textStyle = TextStyle(
-                color = textColor,
-                fontSize = 15.sp,
-                lineHeight = 23.sp,
-                fontFamily = FontFamily.Monospace
-            ),
-            cursorBrush = SolidColor(cursorColor),
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 420.dp)
-        )
-    }
+    val placeholder = stringResource(R.string.markdown_hint)
+    AndroidView(
+        factory = { NumberedNoteEditor(it) },
+        modifier = modifier,
+        update = { editor ->
+            if (editor.hint != placeholder) editor.hint = placeholder
+            editor.onEdit = onValueChange
+            editor.bind(value, textColor.toArgb(), hintColor.toArgb(), cursorColor.toArgb())
+        },
+        onRelease = { it.onEdit = null }
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

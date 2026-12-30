@@ -24,6 +24,14 @@ class MarkdownUtilsTest {
     }
 
     @Test
+    fun excerptSkipsTitleAndAddsEllipsisOnlyIfMoreTextFollows() {
+        val body = "\n# Title\r\n\r\n**One**\n```\n|---|---|\nTwo"
+        assertEquals("One · Two", MarkdownUtils.extractExcerpt(body, 9))
+        assertEquals("One · Two…", MarkdownUtils.extractExcerpt("$body\nThree", 9))
+        assertEquals("One …", MarkdownUtils.extractExcerpt(body, 4))
+    }
+
+    @Test
     fun countTasksIgnoresCodeBlocks() {
         val md = """
             # Tasks

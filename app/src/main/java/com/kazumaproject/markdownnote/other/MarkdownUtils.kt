@@ -78,21 +78,19 @@ object MarkdownUtils {
     }
 
     fun extractExcerpt(body: String, maxChars: Int = 140): String {
-        val lines = body.lines()
-        val firstIdx = lines.indexOfFirst { it.isNotBlank() }
-        if (firstIdx < 0 || firstIdx + 1 >= lines.size) return ""
-        val snippet = lines.drop(firstIdx + 1)
-            .map { it.trim() }
-            .filter {
-                it.isNotEmpty() &&
-                    !it.startsWith("```") &&
-                    !it.startsWith("$$") &&
-                    !TABLE_SEP_REGEX.matches(it)
-            }
-            .map { stripMarkdownLine(it) }
-            .filter { it.isNotEmpty() }
-            .joinToString(" · ")
-        return if (snippet.length > maxChars) snippet.take(maxChars) + "…" else snippet
+        val snippet = StringBuilder()
+        for (raw in body.lineSequence().dropWhile { it.isBlank() }.drop(1)) {
+            val line = raw.trim()
+            if (line.isEmpty() || line.startsWith("```") || line.startsWith("$$") ||
+                TABLE_SEP_REGEX.matches(line)
+            ) continue
+            val text = stripMarkdownLine(line)
+            if (text.isEmpty()) continue
+            if (snippet.isNotEmpty()) snippet.append(" · ")
+            snippet.append(text)
+            if (snippet.length > maxChars) return snippet.take(maxChars).toString() + "…"
+        }
+        return snippet.toString()
     }
 
     private data class TaskMarker(
