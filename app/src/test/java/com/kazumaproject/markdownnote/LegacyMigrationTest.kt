@@ -22,7 +22,7 @@ class LegacyMigrationTest {
         )
         val drafts = listOf(
             NoteDraftEntity(body = "Draft unique", emojiUnicode = 0x1F4DD, createdAt = 10, updatedAt = 40, id = "d"),
-            NoteDraftEntity(body = "Duplicate of active", emojiUnicode = 0x1F4DD, createdAt = 10, updatedAt = 15, id = "a")
+            NoteDraftEntity(body = "Active", emojiUnicode = 0x1F4A1, createdAt = 10, updatedAt = 15, id = "a")
         )
         val trash = listOf(NoteTrashEntity(createdAt = 10, updatedAt = 21, id = "t"))
         val bookmarks = listOf(
@@ -41,5 +41,20 @@ class LegacyMigrationTest {
         assertEquals(NoteStatus.TRASH, byId.getValue("t").noteStatus)
         assertFalse(byId.getValue("t").isBookmarked)
         assertEquals(NoteStatus.DRAFT, byId.getValue("d").noteStatus)
+    }
+
+    @Test
+    fun savedDraftWithSameIdAndDifferentBodyMigratesBothVersions() {
+        val note = NoteEntity("Saved", 128161, 10, 30, "a")
+        val draft = NoteDraftEntity("Original", 128161, 10, 10, "a")
+        fun merge() = LegacyDatabaseMigrator.mergeLegacyNotes(
+            listOf(note), listOf(draft), emptyList(), emptyList()
+        )
+        val merged = merge()
+        assertEquals(listOf("Saved", "Original"), merged.map { it.body })
+        assertEquals(listOf(NoteStatus.ACTIVE, NoteStatus.DRAFT), merged.map { it.noteStatus })
+        assertEquals("a", merged.first().id)
+        assertEquals(2, merged.distinctBy { it.id }.size)
+        assertEquals(merged, merge())
     }
 }

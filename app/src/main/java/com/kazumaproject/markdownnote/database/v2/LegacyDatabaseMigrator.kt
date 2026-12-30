@@ -2,6 +2,7 @@ package com.kazumaproject.markdownnote.database.v2
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.RoomDatabase
 import com.kazumaproject.markdownnote.database.note.NoteDatabase
 import com.kazumaproject.markdownnote.database.note.NoteEntity
 import com.kazumaproject.markdownnote.database.note_bookmark.NoteBookMarkDatabase
@@ -18,6 +19,7 @@ import com.kazumaproject.markdownnote.other.Constants.NOTE_DRAFT_DATABASE_NAME
 import com.kazumaproject.markdownnote.other.Constants.NOTE_TRASH_DATABASE_NAME
 import com.kazumaproject.markdownnote.preferences.AppPreferencesRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -37,25 +39,34 @@ class LegacyDatabaseMigrator @Inject constructor(
         migrationMutex.withLock {
             if (preferencesRepository.legacyMigratedV2.first()) return
 
-            val legacyNotes = readLegacyIfExists(
+            if (importLegacyDatabases(context, unifiedNoteDao)) {
+                preferencesRepository.setLegacyMigratedV2(true)
+            }
+        }
+    }
+
+    companion object {
+        // Read all sources before writing. Missing databases are normal, failed reads must be retried.
+        internal suspend fun importLegacyDatabases(context: Context, unifiedNoteDao: UnifiedNoteDao): Boolean {
+            val legacyNotes = context.readLegacyIfExists(
                 dbName = NOTE_DATABASE_NAME,
                 klass = NoteDatabase::class.java
-            ) { it.noteDao().getAllNotes().first() }
+            ) { it.noteDao().getAllNotes().first() } ?: return false
 
-            val legacyDrafts = readLegacyIfExists(
+            val legacyDrafts = context.readLegacyIfExists(
                 dbName = NOTE_DRAFT_DATABASE_NAME,
                 klass = NoteDraftDatabase::class.java
-            ) { it.noteDraftDao().getAllDraftNotes().first() }
+            ) { it.noteDraftDao().getAllDraftNotes().first() } ?: return false
 
-            val legacyTrash = readLegacyIfExists(
+            val legacyTrash = context.readLegacyIfExists(
                 dbName = NOTE_TRASH_DATABASE_NAME,
                 klass = NoteTrashDatabase::class.java
-            ) { it.noteTrashDao().getAllTrashNotes().first() }
+            ) { it.noteTrashDao().getAllTrashNotes().first() } ?: return false
 
-            val legacyBookmarks = readLegacyIfExists(
+            val legacyBookmarks = context.readLegacyIfExists(
                 dbName = NOTE_BOOKMARK_DATABASE_NAME,
                 klass = NoteBookMarkDatabase::class.java
-            ) { it.noteBookmarkDao().getAllBookmarkNotes().first() }
+            ) { it.noteBookmarkDao().getAllBookmarkNotes().first() } ?: return false
 
             val merged = mergeLegacyNotes(
                 notes = legacyNotes,
@@ -73,31 +84,28 @@ class LegacyDatabaseMigrator @Inject constructor(
                 Timber.i("Migrated ${toInsert.size} notes from legacy 4-DB schema")
             }
 
-            preferencesRepository.setLegacyMigratedV2(true)
+            return true
         }
-    }
 
-    private suspend fun <DB : androidx.room.RoomDatabase, T> readLegacyIfExists(
-        dbName: String,
-        klass: Class<DB>,
-        reader: suspend (DB) -> List<T>
-    ): List<T> {
-        val dbFile = context.getDatabasePath(dbName)
-        if (!dbFile.exists()) return emptyList()
-        val db = Room.databaseBuilder(context, klass, dbName).build()
-        return try {
-            runCatching { reader(db) }
-                .onFailure { Timber.w(it, "Failed reading legacy DB $dbName") }
-                .getOrDefault(emptyList())
-        } finally {
-            runCatching { db.close() }
+        private suspend fun <DB : RoomDatabase, T> Context.readLegacyIfExists(
+            dbName: String,
+            klass: Class<DB>,
+            reader: suspend (DB) -> List<T>
+        ): List<T>? {
+            if (!getDatabasePath(dbName).exists()) return emptyList()
+            val db = Room.databaseBuilder(this, klass, dbName).build()
+            return try {
+                reader(db)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Timber.w(error, "Failed reading legacy DB $dbName, deferring migration")
+                null
+            } finally {
+                db.close()
+            }
         }
-    }
 
-    companion object {
-        /**
-         * Pure merge helper preserved for unit tests and deterministic zero-loss migration.
-         */
         fun mergeLegacyNotes(
             notes: List<NoteEntity>,
             drafts: List<NoteDraftEntity>,
@@ -124,20 +132,26 @@ class LegacyDatabaseMigrator @Inject constructor(
                 )
             }
 
+            // v1 saved edits to a draft as a note with the same ID, leaving the draft accessible.
+            // Keep distinct versions under stable IDs so retrying the import cannot duplicate them.
+            val draftIds = drafts.mapTo(HashSet()) { it.id }
             for (draft in drafts) {
-                if (draft.id !in seenIds) {
-                    seenIds[draft.id] = UnifiedNoteEntity(
-                        id = draft.id,
-                        body = draft.body,
-                        emojiUnicode = draft.emojiUnicode,
-                        status = NoteStatus.DRAFT.id,
-                        isBookmarked = false,
-                        isPinned = false,
-                        stickyColor = StickyColor.NONE.id,
-                        createdAt = draft.createdAt,
-                        updatedAt = draft.updatedAt
-                    )
+                val saved = seenIds[draft.id]
+                if (saved?.body == draft.body && saved.emojiUnicode == draft.emojiUnicode) continue
+                var id = draft.id
+                if (saved != null) {
+                    do {
+                        id = "draft:$id"
+                    } while (id in seenIds || id in draftIds)
                 }
+                seenIds[id] = UnifiedNoteEntity(
+                    id = id,
+                    body = draft.body,
+                    emojiUnicode = draft.emojiUnicode,
+                    status = NoteStatus.DRAFT.id,
+                    createdAt = draft.createdAt,
+                    updatedAt = draft.updatedAt
+                )
             }
 
             return seenIds.values.sortedByDescending { it.updatedAt }
