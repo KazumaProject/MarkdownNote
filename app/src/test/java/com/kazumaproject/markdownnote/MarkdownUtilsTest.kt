@@ -59,6 +59,42 @@ class MarkdownUtilsTest {
     }
 
     @Test
+    fun taskToggleSkipsLiteralExamplesAndKeepsLineEndings() {
+        val md = "# List\r\n~~~md\r\n- [ ] Example\r\n~~~\r\n- [ ] Actual\r\n"
+        val expected = md.replace("[ ] Actual", "[x] Actual")
+        assertEquals(expected, MarkdownUtils.toggleTaskAtOccurrence(md, 0))
+        assertEquals(expected, MarkdownUtils.toggleTaskAtLine(md, 4))
+        assertEquals(md, MarkdownUtils.toggleTaskAtLine(md, 2))
+        assertEquals(MarkdownUtils.TaskStats(0, 1), MarkdownUtils.countTasks(md))
+        val tasks = MarkdownUtils.parseStickyPreviewBlocks(md).filterIsInstance<StickyPreviewBlock.TaskItem>()
+        assertEquals(listOf(StickyPreviewBlock.TaskItem(4, false, "Actual")), tasks)
+    }
+
+    @Test
+    fun taskOccurrencesMatchRenderedListItems() {
+        val md = "# Tasks\n- [ ]missing-space\n- [ ] First\n\n> 1. [x] Second\n\n- [ ] Third"
+        assertEquals(md.replace("[ ] First", "[x] First"), MarkdownUtils.toggleTaskAtOccurrence(md, 0))
+        assertEquals(md.replace("[x] Second", "[ ] Second"), MarkdownUtils.toggleTaskAtOccurrence(md, 1))
+        assertEquals(md.replace("[ ] Third", "[x] Third"), MarkdownUtils.toggleTaskAtOccurrence(md, 2))
+        assertEquals(MarkdownUtils.TaskStats(1, 3), MarkdownUtils.countTasks(md))
+    }
+
+    @Test
+    fun taskToggleDoesNotOverwriteLinks() {
+        val md = "- [x](https://example.com)\n- \\[ ] escaped\n- [ ] After"
+        assertEquals(md.replace("[ ] escaped", "[x] escaped"), MarkdownUtils.toggleTaskAtOccurrence(md, 0))
+        assertEquals(md.replace("[ ] After", "[x] After"), MarkdownUtils.toggleTaskAtOccurrence(md, 1))
+        assertEquals(md, MarkdownUtils.toggleTaskAtLine(md, 0))
+    }
+
+    @Test
+    fun formattingWrapsBackwardsSelection() {
+        val result = MarkdownUtils.applyMarkdownFormat("hello world", 11, 6, MarkdownFormatAction.BOLD)
+        assertEquals("hello **world**", result.text)
+        assertEquals(result.text.length, result.selectionStart)
+    }
+
+    @Test
     fun parseStickyPreviewBlocksMapsLineIndices() {
         val md = "# Groceries\n## Dairy\n- [ ] Milk\n- [x] Butter\nNote line"
         val blocks = MarkdownUtils.parseStickyPreviewBlocks(md, skipFirstLine = true, maxBlocks = 10)

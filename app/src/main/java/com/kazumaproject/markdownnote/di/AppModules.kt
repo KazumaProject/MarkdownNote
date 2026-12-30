@@ -1,6 +1,8 @@
 package com.kazumaproject.markdownnote.di
 
 import android.content.Context
+import android.text.Spanned
+import android.widget.TextView
 import androidx.room.Room
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
@@ -86,6 +88,10 @@ object AppModules {
             })
             .usePlugin(StrikethroughPlugin.create())
             .usePlugin(object : AbstractMarkwonPlugin() {
+                override fun beforeSetText(textView: TextView, markdown: Spanned) {
+                    TaskListToggleSpan.bind(markdown)
+                }
+
                 override fun configureSpansFactory(builder: MarkwonSpansFactory.Builder) {
                     super.configureSpansFactory(builder)
                     val origin = builder.getFactory(TaskListItem::class.java) ?: return

@@ -1,5 +1,13 @@
 package com.kazumaproject.markdownnote.other
 
+import org.commonmark.node.ListItem
+import org.commonmark.node.Paragraph
+import org.commonmark.node.Text
+import org.commonmark.parser.Parser
+import org.commonmark.parser.block.BlockStart
+import java.io.LineNumberReader
+import java.io.StringReader
+
 object MarkdownUtils {
 
     data class TaskStats(val done: Int, val total: Int)
@@ -20,6 +28,9 @@ object MarkdownUtils {
         data class Paragraph(val text: String) : StickyPreviewBlock()
     }
 
+    private val TASK_SOURCE_MARKER = Regex("""\\?\[([xX\s])\]""")
+    private val TASK_TEXT_MARKER = Regex("""\[[xX\s]\]\s+""")
+    private val LINE_BREAK = Regex("\\r\\n?|\\n")
     private val TASK_LINE_REGEX = Regex("^(\\s*[-*+]\\s+\\[)([ xX])(\\])(.*)$")
     private val HEADING_PREFIX_REGEX = Regex("^#{1,6}\\s+")
     private val QUOTE_PREFIX_REGEX = Regex("^>\\s*")
@@ -82,59 +93,50 @@ object MarkdownUtils {
         return if (snippet.length > maxChars) snippet.take(maxChars) + "…" else snippet
     }
 
-    fun countTasks(body: String): TaskStats {
-        var total = 0
-        var done = 0
-        var inCodeBlock = false
-        for (line in body.lineSequence()) {
-            val trimmed = line.trim()
-            if (trimmed.startsWith("```")) {
-                inCodeBlock = !inCodeBlock
-                continue
-            }
-            if (inCodeBlock) continue
-            val m = TASK_LINE_REGEX.matchEntire(line) ?: continue
-            total++
-            if (m.groupValues[2].equals("x", ignoreCase = true)) {
-                done++
-            }
+    private data class TaskMarker(val line: Int, val column: Int, val checked: Boolean) {
+        fun toggle(body: String): String {
+            val start = if (line == 0) 0 else LINE_BREAK.findAll(body).elementAt(line - 1).range.last + 1
+            val index = start + column
+            return body.replaceRange(index, index + 1, if (checked) " " else "x")
         }
-        return TaskStats(done = done, total = total)
     }
 
-    fun toggleTaskAtLine(body: String, lineIndex: Int): String {
-        val lines = body.lines().toMutableList()
-        if (lineIndex !in lines.indices) return body
-        val line = lines[lineIndex]
-        val match = TASK_LINE_REGEX.matchEntire(line) ?: return body
-        val nextMark = if (match.groupValues[2].equals("x", ignoreCase = true)) " " else "x"
-        lines[lineIndex] = match.groupValues[1] + nextMark + match.groupValues[3] + match.groupValues[4]
-        return lines.joinToString("\n")
-    }
-
-    /**
-     * Toggles the N-th (0-based) task list line outside fenced code blocks.
-     */
-    fun toggleTaskAtOccurrence(body: String, occurrenceIndex: Int): String {
-        if (occurrenceIndex < 0) return body
-        val lines = body.lines()
-        var current = 0
-        var inCodeBlock = false
-        for ((index, line) in lines.withIndex()) {
-            if (line.trim().startsWith("```")) {
-                inCodeBlock = !inCodeBlock
-                continue
-            }
-            if (inCodeBlock) continue
-            if (TASK_LINE_REGEX.matches(line)) {
-                if (current == occurrenceIndex) {
-                    return toggleTaskAtLine(body, index)
+    // Markwon 4.6.2 turns a list item into a task only when its first paragraph
+    // starts with a checkbox and whitespace. CommonMark 0.13 has no source spans,
+    // so capture each item's position while its opening line is being parsed.
+    private fun taskMarkers(body: String): List<TaskMarker> {
+        if (!TASK_SOURCE_MARKER.containsMatchIn(body)) return emptyList()
+        val lines = LineNumberReader(StringReader(body))
+        val candidates = mutableListOf<Pair<ListItem, TaskMarker>>()
+        Parser.builder().customBlockParserFactory { state, matched ->
+            val item = matched.matchedBlockParser.block as? ListItem
+            if (item != null && item.firstChild == null) {
+                val marker = TASK_SOURCE_MARKER.matchAt(state.line, state.nextNonSpaceIndex)?.groups?.get(1)
+                if (marker != null) {
+                    val column = marker.range.first
+                    candidates += item to TaskMarker(lines.lineNumber - 1, column, state.line[column] in "xX")
                 }
-                current++
             }
+            BlockStart.none()
+        }.build().parseReader(lines)
+
+        return candidates.mapNotNull { (item, marker) ->
+            val paragraph = item.firstChild as? Paragraph
+            val text = paragraph?.firstChild as? Text
+            marker.takeIf { text != null && TASK_TEXT_MARKER.matchesAt(text.literal, 0) }
         }
-        return body
     }
+
+    fun countTasks(body: String): TaskStats {
+        val tasks = taskMarkers(body)
+        return TaskStats(done = tasks.count { it.checked }, total = tasks.size)
+    }
+
+    fun toggleTaskAtLine(body: String, lineIndex: Int): String =
+        taskMarkers(body).firstOrNull { it.line == lineIndex }?.toggle(body) ?: body
+
+    fun toggleTaskAtOccurrence(body: String, occurrenceIndex: Int): String =
+        taskMarkers(body).getOrNull(occurrenceIndex)?.toggle(body) ?: body
 
     fun parseStickyPreviewBlocks(
         body: String,
@@ -148,12 +150,13 @@ object MarkdownUtils {
         } else 0
 
         val blocks = ArrayList<StickyPreviewBlock>(maxBlocks)
+        val tasks = taskMarkers(body).associateBy { it.line }
         var inCodeBlock = false
 
         for (i in 0 until lines.size) {
             val raw = lines[i]
             val trimmed = raw.trim()
-            if (trimmed.startsWith("```")) {
+            if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
                 inCodeBlock = !inCodeBlock
                 continue
             }
@@ -161,16 +164,15 @@ object MarkdownUtils {
             if (blocks.size >= maxBlocks) break
             if (trimmed.isEmpty() || TABLE_SEP_REGEX.matches(trimmed)) continue
 
-            if (inCodeBlock) {
-                blocks.add(StickyPreviewBlock.Paragraph(trimmed))
+            val task = tasks[i]
+            if (task != null) {
+                val cleanText = stripMarkdownLine(raw.substring(task.column + 2))
+                blocks.add(StickyPreviewBlock.TaskItem(i, task.checked, cleanText.ifBlank { "Task" }))
                 continue
             }
 
-            val taskMatch = TASK_LINE_REGEX.matchEntire(raw)
-            if (taskMatch != null) {
-                val checked = taskMatch.groupValues[2].equals("x", ignoreCase = true)
-                val cleanText = stripMarkdownLine(taskMatch.groupValues[4])
-                blocks.add(StickyPreviewBlock.TaskItem(i, checked, cleanText.ifBlank { "Task" }))
+            if (inCodeBlock) {
+                blocks.add(StickyPreviewBlock.Paragraph(trimmed))
                 continue
             }
 
@@ -196,8 +198,8 @@ object MarkdownUtils {
         selEnd: Int,
         action: MarkdownFormatAction
     ): TextEditResult {
-        val safeStart = selStart.coerceIn(0, text.length)
-        val safeEnd = selEnd.coerceIn(safeStart, text.length)
+        val safeStart = minOf(selStart, selEnd).coerceIn(0, text.length)
+        val safeEnd = maxOf(selStart, selEnd).coerceIn(0, text.length)
         val selected = text.substring(safeStart, safeEnd)
         val needsNewline = safeStart > 0 && text[safeStart - 1] != '\n'
         val prefixNl = if (needsNewline) "\n" else ""

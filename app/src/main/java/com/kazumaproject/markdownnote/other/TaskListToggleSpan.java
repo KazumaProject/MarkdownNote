@@ -1,5 +1,6 @@
 package com.kazumaproject.markdownnote.other;
 
+import android.text.Spannable;
 import android.text.Spanned;
 import android.text.TextPaint;
 import android.text.style.ClickableSpan;
@@ -19,41 +20,54 @@ import kotlin.jvm.functions.Function1;
 
 public class TaskListToggleSpan extends ClickableSpan {
     private final TaskListSpan span;
+    private int occurrenceIndex = -1;
 
     public TaskListToggleSpan(@NonNull TaskListSpan span) {
         this.span = span;
     }
 
+    public static void bind(@NonNull Spanned text) {
+        final TaskListToggleSpan[] tasks = text.getSpans(0, text.length(), TaskListToggleSpan.class);
+        if (tasks.length == 0) return;
+
+        Arrays.sort(tasks, Comparator.comparingInt(text::getSpanStart));
+        for (int i = 0; i < tasks.length; i++) {
+            final TaskListToggleSpan task = tasks[i];
+            task.occurrenceIndex = i;
+
+            if (!(text instanceof Spannable)) continue;
+            final Spannable editable = (Spannable) text;
+            final int start = text.getSpanStart(task);
+            int end = text.getSpanEnd(task);
+
+            // Markwon extends a parent's click target through its children.
+            if (i + 1 < tasks.length) {
+                final int next = text.getSpanStart(tasks[i + 1]);
+                if (next > start + 1 && next < end) {
+                    end = next - 1; // newline before the child
+                    editable.setSpan(task, start, end, text.getSpanFlags(task));
+                }
+            }
+
+            // LinkMovementMethod invokes only the first clickable span at the tap.
+            for (ClickableSpan link : text.getSpans(start, end, ClickableSpan.class)) {
+                if (!(link instanceof TaskListToggleSpan)) {
+                    editable.setSpan(link, text.getSpanStart(link), text.getSpanEnd(link),
+                            text.getSpanFlags(link) | Spanned.SPAN_PRIORITY);
+                }
+            }
+        }
+    }
+
     @Override
     @SuppressWarnings("unchecked")
     public void onClick(@NonNull View widget) {
-        if (!(widget instanceof TextView)) {
-            return;
-        }
-        final TextView textView = (TextView) widget;
-        final CharSequence text = textView.getText();
-        if (!(text instanceof Spanned)) {
-            return;
-        }
-        final Spanned spanned = (Spanned) text;
-        final TaskListToggleSpan[] allSpans = spanned.getSpans(0, spanned.length(), TaskListToggleSpan.class);
-        Arrays.sort(allSpans, Comparator.comparingInt(spanned::getSpanStart));
-        int occurrenceIndex = -1;
-        for (int i = 0; i < allSpans.length; i++) {
-            if (allSpans[i] == this) {
-                occurrenceIndex = i;
-                break;
-            }
-        }
-
-        span.setDone(!span.isDone());
-        widget.invalidate();
-
-        if (occurrenceIndex >= 0) {
-            final Object tag = textView.getTag(R.id.markwon_task_toggle_callback);
-            if (tag instanceof Function1) {
-                ((Function1<Integer, Unit>) tag).invoke(occurrenceIndex);
-            }
+        if (!(widget instanceof TextView) || occurrenceIndex < 0) return;
+        final Object tag = widget.getTag(R.id.markwon_task_toggle_callback);
+        if (tag instanceof Function1) {
+            span.setDone(!span.isDone());
+            widget.invalidate();
+            ((Function1<Integer, Unit>) tag).invoke(occurrenceIndex);
         }
     }
 
