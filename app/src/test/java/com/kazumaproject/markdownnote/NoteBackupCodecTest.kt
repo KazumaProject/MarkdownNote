@@ -70,4 +70,11 @@ class NoteBackupCodecTest {
         assertTrue(NoteBackupCodec.decodeBackupJson("{not valid json", gson).isEmpty())
         assertTrue(NoteBackupCodec.decodeBackupJson("", gson).isEmpty())
     }
+
+    @Test
+    fun skipNonStringBodiesInsteadOfImportingLiteralBooleansOrNumbers() {
+        val json = """[{"id":"n-1","body":false},{"id":"n-2","body":1},{"id":"n-3","body":"ok"}]"""
+        val decoded = NoteBackupCodec.decodeBackupJson(json, gson)
+        assertEquals(listOf("ok"), decoded.map { it.body })
+    }
 }

@@ -52,7 +52,8 @@ object NoteBackupCodec {
         for (element in array) {
             if (!element.isJsonObject) continue
             val obj = element.asJsonObject
-            val body = obj.safeString("body") ?: continue
+            val body = obj.get("body")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                ?.asString ?: continue
             val id = obj.safeString("id")?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
             val emojiUnicode = obj.safeInt("emojiUnicode") ?: DEFAULT_EMOJI_UNICODE
             val createdAt = obj.safeLong("createdAt") ?: fallbackNow
