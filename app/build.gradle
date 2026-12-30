@@ -1,8 +1,8 @@
 plugins {
     id 'com.android.application'
     id 'org.jetbrains.kotlin.android'
+    id 'org.jetbrains.kotlin.plugin.compose'
     id 'kotlin-kapt'
-    id "androidx.navigation.safeargs.kotlin"
     id 'dagger.hilt.android.plugin'
 }
 
@@ -14,9 +14,9 @@ android {
         applicationId "com.kazumaproject.markdownnote"
         minSdk 24
         targetSdk 35
-        versionCode 16
-        versionName "1.0"
-        resConfigs "en", "US"
+        versionCode 17
+        versionName "2.0.0"
+        resourceConfigurations += ["en", "ja"]
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
     bundle {
@@ -32,81 +32,82 @@ android {
         }
     }
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
     }
-    viewBinding{
-        enabled = true
+    buildFeatures {
+        compose = true
+        viewBinding = true
     }
     kotlinOptions {
-        jvmTarget = '1.8'
+        jvmTarget = '17'
     }
     configurations.configureEach {
         exclude group: 'org.jetbrains', module: 'annotations-java5'
     }
 }
 
-dependencies {
+kapt {
+    correctErrorTypes true
+}
 
-    implementation 'androidx.core:core-ktx:1.9.0'
-    implementation 'androidx.appcompat:appcompat:1.6.1'
-    implementation 'com.google.android.material:material:1.8.0'
-    implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
+dependencies {
+    implementation 'androidx.core:core-ktx:1.15.0'
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'com.google.android.material:material:1.12.0'
+    implementation 'androidx.activity:activity-compose:1.9.3'
+    implementation 'androidx.savedstate:savedstate-ktx:1.2.1'
+
     implementation project(path: ':emojipicker')
-    implementation project(path: ':smallbang')
-    implementation 'androidx.preference:preference-ktx:1.2.0'
-    implementation project(path: ':nativesyntax')
-    implementation project(path: ':highlight')
-    testImplementation 'junit:junit:4.13.2'
-    androidTestImplementation 'androidx.test.ext:junit:1.1.5'
-    androidTestImplementation 'androidx.test.espresso:espresso-core:3.5.1'
+
+    // Compose + Material 3
+    def composeBom = platform('androidx.compose:compose-bom:2024.10.01')
+    implementation composeBom
+    androidTestImplementation composeBom
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.ui:ui-graphics'
+    implementation 'androidx.compose.ui:ui-tooling-preview'
+    implementation 'androidx.compose.foundation:foundation'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.material:material-icons-extended'
+    debugImplementation 'androidx.compose.ui:ui-tooling'
 
     // Lifecycle
-    implementation "androidx.lifecycle:lifecycle-extensions:2.2.0"
-    implementation "androidx.lifecycle:lifecycle-livedata-ktx:2.5.1"
-    implementation "androidx.lifecycle:lifecycle-runtime-ktx:2.5.1"
-    implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.5.1'
-    implementation 'androidx.fragment:fragment-ktx:1.5.5'
+    def lifecycle_version = "2.8.7"
+    implementation "androidx.lifecycle:lifecycle-runtime-ktx:$lifecycle_version"
+    implementation "androidx.lifecycle:lifecycle-runtime-compose:$lifecycle_version"
+    implementation "androidx.lifecycle:lifecycle-viewmodel-ktx:$lifecycle_version"
+    implementation "androidx.lifecycle:lifecycle-viewmodel-compose:$lifecycle_version"
+    implementation "androidx.lifecycle:lifecycle-service:$lifecycle_version"
 
     // Coroutines
-    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.6.4'
-    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.6.4'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0'
 
-    // Activity KTX for viewModels()
-    implementation "androidx.activity:activity-ktx:1.6.1"
-
-    //Dagger - Hilt
-    def hilt_version = "2.44"
+    // Hilt
+    def hilt_version = "2.52"
     implementation "com.google.dagger:hilt-android:$hilt_version"
     kapt "com.google.dagger:hilt-android-compiler:$hilt_version"
-    kapt "androidx.hilt:hilt-compiler:1.0.0"
-
-    testImplementation("com.google.dagger:hilt-android-testing:$hilt_version")
-    kaptTest("com.google.dagger:hilt-android-compiler:$hilt_version")
 
     // Room
-    implementation "androidx.room:room-runtime:2.5.0"
-    kapt "androidx.room:room-compiler:2.5.0"
+    def room_version = "2.6.1"
+    implementation "androidx.room:room-runtime:$room_version"
+    implementation "androidx.room:room-ktx:$room_version"
+    kapt "androidx.room:room-compiler:$room_version"
 
-    // Kotlin Extensions and Coroutines support for Room
-    implementation "androidx.room:room-ktx:2.5.0"
+    // DataStore
+    implementation 'androidx.datastore:datastore-preferences:1.1.1'
 
-    //Leak Canary
-    //debugImplementation 'com.squareup.leakcanary:leakcanary-android:2.8.1'
+    // Jetpack Glance (Home Screen Widgets)
+    def glance_version = "1.1.1"
+    implementation "androidx.glance:glance-appwidget:$glance_version"
+    implementation "androidx.glance:glance-material3:$glance_version"
 
-    //Timber
+    // Logging
     implementation 'com.jakewharton.timber:timber:5.0.1'
 
-    // Navigation Components
-    implementation "androidx.navigation:navigation-fragment-ktx:2.5.3"
-    implementation "androidx.navigation:navigation-ui-ktx:2.5.3"
-
-    // Swipe Refresh Layout
-    implementation 'androidx.swiperefreshlayout:swiperefreshlayout:1.1.0'
-
-    // Markdown
-    final def markwon_version ='4.6.2'
-
+    // Markdown (preserving full Markwon 4.6.2 rendering capabilities)
+    final def markwon_version = '4.6.2'
     implementation "io.noties.markwon:ext-tables:$markwon_version"
     implementation "io.noties.markwon:ext-tasklist:$markwon_version"
     implementation "io.noties.markwon:html:$markwon_version"
@@ -117,22 +118,17 @@ dependencies {
     implementation "io.noties.markwon:ext-latex:$markwon_version"
     implementation "io.noties.markwon:ext-strikethrough:$markwon_version"
 
-    final def prism_version ='2.0.0'
-    implementation "io.noties:prism4j:${prism_version}"
-    annotationProcessor "io.noties:prism4j-bundler:${prism_version}"
+    final def prism_version = '2.0.0'
+    implementation "io.noties:prism4j:$prism_version"
+    annotationProcessor "io.noties:prism4j-bundler:$prism_version"
 
-    // ShapeOfView
-    implementation 'io.github.florent37:shapeofview:1.4.7'
-
-    // Emoji
-    implementation 'androidx.emoji:emoji:1.1.0'
-
-    implementation 'pl.droidsonroids.gif:android-gif-drawable:1.2.25'
+    implementation 'pl.droidsonroids.gif:android-gif-drawable:1.2.29'
     implementation 'com.caverock:androidsvg-aar:1.4'
+    implementation 'com.google.code.gson:gson:2.11.0'
 
-    implementation 'com.google.code.gson:gson:2.9.0'
-
-    implementation 'de.psdev.licensesdialog:licensesdialog:2.1.0'
-
-    implementation 'it.xabaras.android:recyclerview-swipedecorator:1.4'
+    // Tests
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+    androidTestImplementation 'androidx.test.espresso:espresso-core:3.6.1'
 }

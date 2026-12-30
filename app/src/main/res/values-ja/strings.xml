@@ -1,0 +1,57 @@
+<resources>
+    <string name="app_name">Markdown Note</string>
+    <string name="add_button">メモを追加</string>
+    <string name="main_menu_draft">メニューを開く</string>
+    <string name="main_menu_tag">タグを編集</string>
+    <string name="main_menu_setting">設定</string>
+
+    <string name="query_hint">ノートを検索…</string>
+    <string name="markdown_hint">Markdown で入力…</string>
+    <string name="back_button">戻る</string>
+    <string name="switch_markdown">切り替え</string>
+
+    <string name="all_notes">すべて</string>
+    <string name="bookmarked_notes">お気に入り</string>
+    <string name="pinned_notes">ピン</string>
+    <string name="draft_notes">下書き</string>
+    <string name="trash_notes">ゴミ箱</string>
+
+    <string name="section_pinned">ピン留め</string>
+    <string name="section_recent">最近のノート</string>
+    <string name="new_note">新規メモ</string>
+    <string name="quick_sticky">クイック付箋</string>
+    <string name="float_sticky">Floating付箋で浮かべる</string>
+    <string name="launch_floating_sticky">付箋を浮かべる</string>
+    <string name="pin_to_widget">ホーム Widget に貼る</string>
+    <string name="toggle_layout">リスト / グリッド切替</string>
+    <string name="cycle_theme">テーマ切替</string>
+
+    <string name="empty_notes_title">ノートがありません</string>
+    <string name="empty_notes_subtitle">「新規メモ」または「クイック付箋」から作成できます。</string>
+
+    <string name="widget_single_name">付箋メモ (2×2)</string>
+    <string name="widget_choose_note">タップしてノートを選択</string>
+    <string name="widget_single_description">ホーム画面にチェック操作可能な付箋メモを貼れます。</string>
+    <string name="widget_board_name">付箋ボード (4×2)</string>
+    <string name="widget_board_description">ピン留めメモの確認と新規作成・クイック付箋の起動。</string>
+
+    <string name="emoji_string">絵文字</string>
+    <string name="general_string">一般</string>
+    <string name="read_md">テキスト / .md を開く</string>
+    <string name="read_json">JSON ファイルを読み込む</string>
+    <string name="read_js">Js を読み込む</string>
+
+    <string name="delete_note">ゴミ箱へ移動</string>
+    <string name="restore_note">元に戻す</string>
+    <string name="export_note">エクスポート</string>
+    <string name="deleted_message">をゴミ箱へ移動しました</string>
+    <string name="undo_message">元に戻す</string>
+
+    <string name="save_note">ノートを保存</string>
+    <string name="change_emoji">絵文字を変更</string>
+    <string name="backup_string">バックアップ</string>
+    <string name="start_backup">バックアップ保存</string>
+    <string name="load_backup">バックアップ復元</string>
+    <string name="delete_note_in_trash_title">完全削除</string>
+    <string name="delete_note_in_trash_message">このノートを完全に削除しますか？元に戻せません。</string>
+</resources>

@@ -1,27 +1,24 @@
 package com.kazumaproject.markdownnote.di
 
 import android.content.Context
+import android.text.Spanned
+import android.widget.TextView
 import androidx.room.Room
+import com.google.gson.Gson
 import com.google.gson.GsonBuilder
-import com.kazumaproject.markdownnote.preferences.SharedPreferences
-import com.kazumaproject.markdownnote.database.note.NoteDatabase
-import com.kazumaproject.markdownnote.database.note_bookmark.NoteBookMarkDatabase
-import com.kazumaproject.markdownnote.database.note_draft.NoteDraftDatabase
-import com.kazumaproject.markdownnote.database.note_trash.NoteTrashDatabase
-import com.kazumaproject.markdownnote.other.Constants.NOTE_BOOKMARK_DATABASE_NAME
-import com.kazumaproject.markdownnote.other.Constants.NOTE_DATABASE_NAME
-import com.kazumaproject.markdownnote.other.Constants.NOTE_DRAFT_DATABASE_NAME
-import com.kazumaproject.markdownnote.other.Constants.NOTE_TRASH_DATABASE_NAME
-import com.kazumaproject.markdownnote.other.FileManageUtil
+import com.kazumaproject.markdownnote.database.v2.MarkdownNoteDatabase
+import com.kazumaproject.markdownnote.database.v2.UnifiedNoteDao
 import com.kazumaproject.markdownnote.other.GrammarLocatorDef
 import com.kazumaproject.markdownnote.other.TaskListToggleSpan
-import com.kazumaproject.markdownnote.preferences.PreferenceImpl
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
-import io.noties.markwon.*
+import io.noties.markwon.AbstractMarkwonPlugin
+import io.noties.markwon.Markwon
+import io.noties.markwon.MarkwonPlugin
+import io.noties.markwon.MarkwonSpansFactory
 import io.noties.markwon.ext.latex.JLatexMathPlugin
 import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
 import io.noties.markwon.ext.tables.TablePlugin
@@ -35,44 +32,59 @@ import io.noties.markwon.image.gif.GifMediaDecoder
 import io.noties.markwon.image.svg.SvgPictureMediaDecoder
 import io.noties.markwon.inlineparser.MarkwonInlineParserPlugin
 import io.noties.markwon.linkify.LinkifyPlugin
+import io.noties.markwon.syntax.Prism4jTheme
 import io.noties.markwon.syntax.Prism4jThemeDarkula
+import io.noties.markwon.syntax.Prism4jThemeDefault
 import io.noties.markwon.syntax.SyntaxHighlightPlugin
 import io.noties.prism4j.Prism4j
+import org.commonmark.ext.gfm.tables.internal.TableBlockParser
+import org.commonmark.parser.Parser
+import org.commonmark.parser.block.BlockStart
 import javax.inject.Singleton
 
+data class MarkwonProvider(
+    val light: Markwon,
+    val dark: Markwon
+) {
+    fun forTheme(isDark: Boolean): Markwon = if (isDark) dark else light
+}
+
+// CommonMark 0.13 copies the entire growing paragraph for every possible
+// header. Only a single-line header followed by a pipe separator can match.
+// Keep Markwon’s table rendering and let the original factory validate the syntax.
+private class NoteTablePlugin(context: Context) : MarkwonPlugin by TablePlugin.create(context) {
+    override fun configureParser(builder: Parser.Builder) {
+        val tables = TableBlockParser.Factory()
+        builder.customBlockParserFactory { state, matched ->
+            val header = matched.paragraphContent
+            if (header == null || state.line.indexOf('|', state.index) < 0 || header.lastIndexOf('\n') >= 0) {
+                BlockStart.none()
+            } else {
+                tables.tryStart(state, matched)
+            }
+        }
+    }
+}
 
 @Module
 @InstallIn(SingletonComponent::class)
 object AppModules {
 
-    @Singleton
     @Provides
-    fun providesFileManageUtil(
-        @ApplicationContext context: Context
-    ) = FileManageUtil(context)
+    @Singleton
+    fun provideGson(): Gson = GsonBuilder().disableHtmlEscaping().create()
 
     @Provides
     @Singleton
-    fun providesSharedPreference(@ApplicationContext context: Context): SharedPreferences {
-        SharedPreferences.init(context)
-        return SharedPreferences
-    }
+    fun provideMarkwonProvider(@ApplicationContext context: Context): MarkwonProvider =
+        MarkwonProvider(
+            light = buildMarkwon(context, Prism4jThemeDefault.create(0)),
+            dark = buildMarkwon(context, Prism4jThemeDarkula.create(0))
+        )
 
-    @Provides
-    @Singleton
-    fun providesPreferenceImpl(
-        sharedPreferences: SharedPreferences
-    ): PreferenceImpl = PreferenceImpl(sharedPreferences)
-
-    @Singleton
-    @Provides
-    fun provideGson() = GsonBuilder().disableHtmlEscaping().create()
-
-    @Singleton
-    @Provides
-    fun provideMarkWon(@ApplicationContext context: Context): Markwon =
+    private fun buildMarkwon(context: Context, syntaxTheme: Prism4jTheme): Markwon =
         Markwon.builder(context)
-            .usePlugin(TablePlugin.create(context))
+            .usePlugin(NoteTablePlugin(context))
             .usePlugin(HtmlPlugin.create())
             .usePlugin(TaskListPlugin.create(context))
             .usePlugin(LinkifyPlugin.create())
@@ -84,11 +96,11 @@ object AppModules {
             .usePlugin(
                 SyntaxHighlightPlugin.create(
                     Prism4j(GrammarLocatorDef()),
-                    Prism4jThemeDarkula.create(0))
+                    syntaxTheme
+                )
             )
             .usePlugin(MarkwonInlineParserPlugin.create())
-            .usePlugin(JLatexMathPlugin.create(50f
-            ) { builder ->
+            .usePlugin(JLatexMathPlugin.create(42f) { builder ->
                 builder.apply {
                     inlinesEnabled(true)
                     blocksEnabled(true)
@@ -96,59 +108,34 @@ object AppModules {
                 }
             })
             .usePlugin(StrikethroughPlugin.create())
-            .usePlugin(object : AbstractMarkwonPlugin(){
+            .usePlugin(object : AbstractMarkwonPlugin() {
+                override fun beforeSetText(textView: TextView, markdown: Spanned) {
+                    TaskListToggleSpan.bind(markdown)
+                }
+
                 override fun configureSpansFactory(builder: MarkwonSpansFactory.Builder) {
                     super.configureSpansFactory(builder)
                     val origin = builder.getFactory(TaskListItem::class.java) ?: return
-                    builder.setFactory(TaskListItem::class.java
-                    ) { configuration, props ->
-                        val span = origin.getSpans(configuration, props) as TaskListSpan
-                        arrayOf(
-                            span,
-                            TaskListToggleSpan(span)
-                        )
+                    builder.setFactory(TaskListItem::class.java) { configuration, props ->
+                        val span = origin.getSpans(configuration, props) as? TaskListSpan
+                            ?: return@setFactory null
+                        arrayOf(span, TaskListToggleSpan(span))
                     }
                 }
             })
             .build()
 
-    @Singleton
+    // Single unified v2 Room DB (legacy 4 DBs are opened on-demand and closed immediately inside LegacyDatabaseMigrator)
     @Provides
-    fun providesNoteDatabase(
-        @ApplicationContext context: Context
-    ) = Room.databaseBuilder(context, NoteDatabase::class.java, NOTE_DATABASE_NAME).build()
+    @Singleton
+    fun provideMarkdownNoteDatabase(@ApplicationContext context: Context): MarkdownNoteDatabase =
+        Room.databaseBuilder(
+            context,
+            MarkdownNoteDatabase::class.java,
+            MarkdownNoteDatabase.DATABASE_NAME
+        ).build()
 
-    @Singleton
     @Provides
-    fun providesNoteDao(db: NoteDatabase) = db.noteDao()
-
     @Singleton
-    @Provides
-    fun providesNoteDraftDatabase(
-        @ApplicationContext context: Context
-    ) = Room.databaseBuilder(context, NoteDraftDatabase::class.java, NOTE_DRAFT_DATABASE_NAME).build()
-
-    @Singleton
-    @Provides
-    fun providesNoteDraftDao(db: NoteDraftDatabase) = db.noteDraftDao()
-
-    @Singleton
-    @Provides
-    fun providesNoteTrashDatabase(
-        @ApplicationContext context: Context
-    ) = Room.databaseBuilder(context, NoteTrashDatabase::class.java, NOTE_TRASH_DATABASE_NAME).build()
-
-    @Singleton
-    @Provides
-    fun providesNoteTrashDao(db: NoteTrashDatabase) = db.noteTrashDao()
-
-    @Singleton
-    @Provides
-    fun providesNoteBookmarkDatabase(
-        @ApplicationContext context: Context
-    ) = Room.databaseBuilder(context, NoteBookMarkDatabase::class.java, NOTE_BOOKMARK_DATABASE_NAME).build()
-
-    @Singleton
-    @Provides
-    fun providesNoteBookmarkDao(db: NoteBookMarkDatabase) = db.noteBookmarkDao()
+    fun provideUnifiedNoteDao(db: MarkdownNoteDatabase): UnifiedNoteDao = db.unifiedNoteDao()
 }
