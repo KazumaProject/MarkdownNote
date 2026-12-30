@@ -191,6 +191,8 @@ fun VerticalMarkdownWebView(
                 stateHolder.lastMarkdown = markdown
                 stateHolder.pendingMarkdown = null
                 stateHolder.documentLoaded = false
+                stateHolder.loadInFlight = false
+                webView.stopLoading()
                 stateHolder.loadInFlight = true
                 val html = VerticalMarkdownHtmlBuilder.buildDocument(markdown, style)
                 webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)

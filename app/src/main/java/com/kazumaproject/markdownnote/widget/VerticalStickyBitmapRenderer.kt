@@ -172,7 +172,7 @@ object VerticalStickyBitmapRenderer {
                     curY += stepY
                 }
 
-                if (block.taskChecked) {
+                if (block.taskChecked && tokens.isNotEmpty()) {
                     linePaint.color = subColor
                     canvas.drawLine(curX, strikeStartY, curX, curY - stepY * 0.45f, linePaint)
                 }

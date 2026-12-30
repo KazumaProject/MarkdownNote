@@ -432,12 +432,11 @@ fun UnifiedEditorScreen(
             var stats by remember(note.id) { mutableStateOf(MarkdownUtils.TaskStats(0, 0)) }
             var charCount by remember(note.id) { mutableStateOf(0) }
             LaunchedEffect(note.id, body, isVertical) {
-                withContext(Dispatchers.Default) {
-                    val t = MarkdownUtils.countTasks(body)
-                    val c = if (isVertical) MarkdownUtils.countJapaneseChars(body) else 0
-                    stats = t
-                    charCount = c
+                val (t, c) = withContext(Dispatchers.Default) {
+                    MarkdownUtils.countTasks(body) to if (isVertical) MarkdownUtils.countJapaneseChars(body) else 0
                 }
+                stats = t
+                charCount = c
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,

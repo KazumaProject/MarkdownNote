@@ -96,9 +96,36 @@ class VerticalMarkdownHtmlBuilderTest {
 
     @Test
     fun quoteForJavaScriptEscapesQuotesBackslashesNewlinesAndLineSeparators() {
-        val raw = "a\"b\\c\nd\re\u2028f\u2029g</script>"
+        val raw = "a\"b\\c\nd\re\u2028f\u2029g</script>\u0008\u000C"
         val quoted = VerticalMarkdownHtmlBuilder.quoteForJavaScript(raw)
-        assertEquals("\"a\\\"b\\\\c\\nd\\re\\u2028f\\u2029g\\u003C/script>\"", quoted)
+        assertEquals("\"a\\\"b\\\\c\\nd\\re\\u2028f\\u2029g\\u003C/script>\\u0008\\u000c\"", quoted)
+    }
+
+    @Test
+    fun rendersBoldItalicOrderedTasksAndFourBacktickFences() {
+        val md = """
+            ***強調斜体***
+            1. [ ] 順序タスク
+            ````markdown
+            ```
+            - [ ] nested fake
+            ```
+            ````
+            - [x] Real task
+        """.trimIndent()
+        val html = VerticalMarkdownHtmlBuilder.buildFragment(md)
+        assertTrue(html.contains("<strong><em>強調斜体</em></strong>"))
+        assertTrue(html.contains("class=\"task-item\" data-line=\"1\""))
+        assertFalse(html.contains("data-line=\"4\""))
+        assertTrue(html.contains("class=\"task-item done\" data-line=\"7\""))
+        assertTrue(html.contains("```"))
+    }
+
+    @Test
+    fun buildDocumentGuardsInitialScrollTimerWhenUserInteracts() {
+        val doc = VerticalMarkdownHtmlBuilder.buildDocument("# 題名\n本文", style(VerticalPaperStyle.WASHI))
+        assertTrue(doc.contains("if (!userScrolled) scrollToStart()"))
+        assertTrue(doc.contains("writing-mode: horizontal-tb;"))
     }
 
     @Test

@@ -165,14 +165,20 @@ class FloatingStickyService : LifecycleService() {
         return START_NOT_STICKY
     }
 
+    private fun tanzakuSizeDp(density: Float): Pair<Int, Int> {
+        val screenHeightDp = (resources.displayMetrics.heightPixels / density).roundToInt()
+        val wDp = 200
+        val hDp = 420.coerceAtMost((screenHeightDp - 64).coerceAtLeast(180))
+        return wDp to hDp
+    }
+
     private fun showNoteWindow(noteId: String, initialNote: UnifiedNoteEntity) {
         val nextIdx = manager.windowCount
         val density = resources.displayMetrics.density
         val isVertical = initialNote.writingDirectionEnum == WritingDirection.VERTICAL
         val desiredConfig = if (isVertical) {
             // Slim Tanzaku vertical sticky docked neatly on the right edge from frame 0
-            val wDp = 200
-            val hDp = 420
+            val (wDp, hDp) = tanzakuSizeDp(density)
             val rightX = (resources.displayMetrics.widthPixels - ((wDp + 12) * density).roundToInt())
                 .coerceAtLeast(16)
             val startY = (96 * density).roundToInt() + (nextIdx % 3) * (48 * density).roundToInt()
@@ -280,8 +286,7 @@ class FloatingStickyService : LifecycleService() {
                                     launch(Dispatchers.Main) {
                                         manager.updateConfig(config.noteId) { c ->
                                             if (next == WritingDirection.VERTICAL) {
-                                                val wDp = 200
-                                                val hDp = 420
+                                                val (wDp, hDp) = tanzakuSizeDp(density)
                                                 val rightX = (resources.displayMetrics.widthPixels - ((wDp + 12) * density).roundToInt())
                                                     .coerceAtLeast(16)
                                                 val maxY = (resources.displayMetrics.heightPixels - (hDp * density).roundToInt())

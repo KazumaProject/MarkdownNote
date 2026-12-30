@@ -23,7 +23,8 @@ object VerticalMarkdownHtmlBuilder {
 
     private val HEADING_REGEX = Regex("^(#{1,6})\\s+(.*)$")
     private val BLOCKQUOTE_REGEX = Regex("^>\\s?(.*)$")
-    private val TASK_REGEX = Regex("^(\\s*[-*+]\\s+\\[)([ xX])(\\])(?:\\s+(.*))?$")
+    private val TASK_REGEX = Regex("^\\s*(?:[-*+]|\\d+\\.)\\s+\\[([ xX])\\](?:\\s+(.*))?$")
+    private val FENCE_OPEN_REGEX = Regex("^(`{3,}|~{3,})")
     private val BULLET_REGEX = Regex("^\\s*[-*+]\\s+(.*)$")
     private val ORDERED_REGEX = Regex("^\\s*(\\d+)\\.\\s+(.*)$")
     private val HR_REGEX = Regex("^\\s*(?:---+|\\*\\*\\*+|___+)\\s*$")
@@ -33,6 +34,7 @@ object VerticalMarkdownHtmlBuilder {
     private val RUBY_EXPLICIT_REGEX = Regex("[｜|]([^《》\\r\\n]+)《([^《》\\r\\n]+)》")
     private val RUBY_KANJI_REGEX = Regex("([\\p{IsHan}々ヶヵ〆]+)《([^《》\\r\\n]+)》")
     private val LINK_REGEX = Regex("\\[([^\\]]+)]\\(([^)\\s]+)\\)")
+    private val BOLD_ITALIC_REGEX = Regex("\\*\\*\\*(.+?)\\*\\*\\*")
     private val BOLD_REGEX = Regex("\\*\\*(.+?)\\*\\*")
     private val STRIKE_REGEX = Regex("~~(.+?)~~")
     private val ITALIC_REGEX = Regex("(?<!\\*)\\*(?!\\*)(.+?)(?<!\\*)\\*(?!\\*)")
@@ -69,6 +71,7 @@ object VerticalMarkdownHtmlBuilder {
                 '\u2028' -> sb.append("\\u2028")
                 '\u2029' -> sb.append("\\u2029")
                 '<' -> sb.append("\\u003C")
+                in '\u0000'..'\u001F' -> sb.append(String.format(java.util.Locale.US, "\\u%04x", ch.code))
                 else -> sb.append(ch)
             }
         }
@@ -95,12 +98,16 @@ object VerticalMarkdownHtmlBuilder {
                 continue
             }
 
-            // Fenced code block (rendered horizontally for readability)
-            if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
-                val fence = if (trimmed.startsWith("~~~")) "~~~" else "```"
+            // Fenced code block (CommonMark-matching fence char & length; rendered horizontally)
+            val fenceMatch = FENCE_OPEN_REGEX.find(trimmed)
+            if (fenceMatch != null) {
+                val fenceMarker = fenceMatch.groupValues[1]
+                val fenceChar = fenceMarker[0]
+                val fenceLen = fenceMarker.length
+                val closeRegex = Regex("^$fenceChar{$fenceLen,}\\s*$")
                 val codeLines = mutableListOf<String>()
                 i++
-                while (i < lines.size && !lines[i].trim().startsWith(fence)) {
+                while (i < lines.size && !closeRegex.matches(lines[i].trim())) {
                     codeLines.add(lines[i])
                     i++
                 }
@@ -172,7 +179,7 @@ object VerticalMarkdownHtmlBuilder {
             val taskMatch = TASK_REGEX.matchEntire(raw)
             val parsedChecked = taskLineStates[i]
             if (taskMatch != null && parsedChecked != null) {
-                val label = taskMatch.groupValues[4]
+                val label = taskMatch.groupValues[2]
                 out.append("<div class=\"task-item")
                 if (parsedChecked) out.append(" done")
                 out.append("\" data-line=\"").append(i).append("\" role=\"checkbox\" aria-checked=\"")
@@ -285,6 +292,7 @@ object VerticalMarkdownHtmlBuilder {
             t = RUBY_KANJI_REGEX.replace(t) { m ->
                 "<ruby>${m.groupValues[1]}<rt>${m.groupValues[2]}</rt></ruby>"
             }
+            t = BOLD_ITALIC_REGEX.replace(t, "<strong><em>$1</em></strong>")
             t = BOLD_REGEX.replace(t, "<strong>$1</strong>")
             t = STRIKE_REGEX.replace(t, "<del>$1</del>")
             t = ITALIC_REGEX.replace(t, "<em>$1</em>")
@@ -567,8 +575,11 @@ object VerticalMarkdownHtmlBuilder {
                       e.preventDefault();
                     }
                   });
+                  var userScrolled = false;
+                  window.addEventListener('touchstart', function() { userScrolled = true; }, { passive: true });
+                  window.addEventListener('wheel', function() { userScrolled = true; }, { passive: true });
                   window.addEventListener('load', scrollToStart);
-                  setTimeout(scrollToStart, 30);
+                  setTimeout(function() { if (!userScrolled) scrollToStart(); }, 30);
                 })();
               </script>
             </body>
