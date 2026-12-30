@@ -13,7 +13,8 @@ object MarkdownUtils {
     data class TaskStats(val done: Int, val total: Int)
 
     enum class MarkdownFormatAction {
-        H1, H2, BOLD, ITALIC, TASK, BULLET, CODE, QUOTE, TABLE, MATH
+        H1, H2, BOLD, ITALIC, TASK, BULLET, CODE, QUOTE, TABLE, MATH,
+        KAGI, NIJU_KAGI, ELLIPSIS, DASH, RUBY
     }
 
     data class TextEditResult(
@@ -42,6 +43,8 @@ object MarkdownUtils {
     private val STRIKE_REGEX = Regex("~~(.+?)~~")
     private val INLINE_CODE_REGEX = Regex("`([^`]+)`")
     private val LINK_REGEX = Regex("\\[([^]]+)]\\([^)]+\\)")
+    private val RUBY_EXPLICIT_REGEX = Regex("[｜|]([^《》\\r\\n]+)《([^《》\\r\\n]+)》")
+    private val RUBY_KANJI_REGEX = Regex("([\\p{IsHan}々ヶヵ〆]+)《([^《》\\r\\n]+)》")
     private val TABLE_SEP_REGEX = Regex("^\\|?\\s*:?-{2,}:?(\\s*\\|\\s*:?-{2,}:?)+\\s*\\|?$")
 
     const val DEFAULT_EMOJI_CODEPOINT: Int = 0x1F4A1 // 💡
@@ -65,12 +68,42 @@ object MarkdownUtils {
             s = BULLET_PREFIX_REGEX.replace(s, "")
         }
         s = LINK_REGEX.replace(s, "$1")
+        s = RUBY_EXPLICIT_REGEX.replace(s, "$1")
+        s = RUBY_KANJI_REGEX.replace(s, "$1")
         s = BOLD_REGEX.replace(s, "$1")
         s = STRIKE_REGEX.replace(s, "$1")
         s = ITALIC_REGEX.replace(s, "$1")
         s = INLINE_CODE_REGEX.replace(s, "$1")
         return s.trim()
     }
+
+    /**
+     * Counts readable characters for Japanese manuscript (Genkō yōshi) estimation,
+     * excluding Markdown syntax, ruby readings, fenced code markers, and whitespace.
+     */
+    fun countJapaneseChars(body: String): Int {
+        var total = 0
+        var inCodeBlock = false
+        for (raw in body.lineSequence()) {
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+                inCodeBlock = !inCodeBlock
+                continue
+            }
+            if (trimmed.isEmpty() || TABLE_SEP_REGEX.matches(trimmed)) continue
+            val clean = if (inCodeBlock) trimmed else stripMarkdownLine(trimmed)
+            for (ch in clean) {
+                if (!ch.isWhitespace()) total++
+            }
+        }
+        return total
+    }
+
+    fun genkoSheetCount(charCount: Int): Double =
+        if (charCount <= 0) 0.0 else charCount / 400.0
+
+    fun stripRubyToBase(text: String): String =
+        RUBY_KANJI_REGEX.replace(RUBY_EXPLICIT_REGEX.replace(text, "$1"), "$1")
 
     fun extractTitle(body: String, fallback: String = "Untitled"): String {
         val firstNonBlank = body.lineSequence().firstOrNull { it.isNotBlank() } ?: return fallback
@@ -129,6 +162,9 @@ object MarkdownUtils {
             TaskMarker(line, source.groups[1]!!.range, source.range.last + 1, text[1] in "xX")
         }
     }
+
+    internal fun taskLineStates(body: String): Map<Int, Boolean> =
+        taskMarkers(body).associate { it.line to it.checked }
 
     fun countTasks(body: String): TaskStats {
         val tasks = taskMarkers(body)
@@ -253,6 +289,28 @@ object MarkdownUtils {
                 val expr = selected.ifEmpty { "E = mc^2" }
                 val s = "${prefixNl}$$$expr$$"
                 s to (prefixNl.length + 2 + expr.length)
+            }
+            MarkdownFormatAction.KAGI -> {
+                val s = "「$selected」"
+                s to if (selected.isEmpty()) 1 else s.length
+            }
+            MarkdownFormatAction.NIJU_KAGI -> {
+                val s = "『$selected』"
+                s to if (selected.isEmpty()) 1 else s.length
+            }
+            MarkdownFormatAction.ELLIPSIS -> {
+                val s = "……"
+                s to s.length
+            }
+            MarkdownFormatAction.DASH -> {
+                val s = "——"
+                s to s.length
+            }
+            MarkdownFormatAction.RUBY -> {
+                val base = selected.ifEmpty { "漢字" }
+                val s = "｜${base}《かんじ》"
+                // Select reading placeholder inside 《...》 position for quick overwrite
+                s to s.length - 1
             }
         }
 

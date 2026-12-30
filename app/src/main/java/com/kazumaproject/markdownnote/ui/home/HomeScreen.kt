@@ -90,6 +90,7 @@ import com.kazumaproject.markdownnote.model.HomeFilter
 import com.kazumaproject.markdownnote.model.HomeLayoutMode
 import com.kazumaproject.markdownnote.model.NoteStatus
 import com.kazumaproject.markdownnote.model.StickyColor
+import com.kazumaproject.markdownnote.model.WritingDirection
 import com.kazumaproject.markdownnote.other.MarkdownUtils
 import com.kazumaproject.markdownnote.ui.MainUiState
 import com.kazumaproject.markdownnote.ui.theme.LocalStickyPalette
@@ -399,6 +400,18 @@ fun HomeScreen(
                             label = "📌 ${stringResource(R.string.pinned_notes)}",
                             selected = uiState.homeFilter == HomeFilter.Pinned,
                             onClick = { onSelectFilter(HomeFilter.Pinned) }
+                        )
+                    }
+                    item {
+                        val verticalLabel = if (uiState.verticalCount > 0) {
+                            "${stringResource(R.string.writing_dir_vertical)} ${uiState.verticalCount}"
+                        } else {
+                            stringResource(R.string.writing_dir_vertical)
+                        }
+                        HomeFilterChip(
+                            label = verticalLabel,
+                            selected = uiState.homeFilter == HomeFilter.Vertical,
+                            onClick = { onSelectFilter(HomeFilter.Vertical) }
                         )
                     }
                     item {
@@ -720,13 +733,34 @@ private fun NoteCard(
                     Text(text = emoji, fontSize = 20.sp)
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = tokens.content,
-                        maxLines = if (isGrid) 2 else 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = tokens.content,
+                            maxLines = if (isGrid) 2 else 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (note.writingDirectionEnum == WritingDirection.VERTICAL) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(tokens.accent.copy(alpha = 0.16f))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.writing_dir_vertical_short),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.accent,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                     if (excerpt.isNotEmpty()) {
                         Spacer(Modifier.height(3.dp))
                         Text(

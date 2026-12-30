@@ -51,6 +51,7 @@ class NoteBackupCodecTest {
                 isBookmarked = true,
                 isPinned = true,
                 stickyColor = StickyColor.CREAM.id,
+                writingDirection = com.kazumaproject.markdownnote.model.WritingDirection.VERTICAL.id,
                 createdAt = 100L,
                 updatedAt = 200L
             )
@@ -63,6 +64,7 @@ class NoteBackupCodecTest {
         assertTrue(out.isBookmarked)
         assertTrue(out.isPinned)
         assertEquals(StickyColor.CREAM, out.stickyColorEnum)
+        assertEquals(com.kazumaproject.markdownnote.model.WritingDirection.VERTICAL, out.writingDirectionEnum)
     }
 
     @Test

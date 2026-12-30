@@ -9,6 +9,9 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.kazumaproject.markdownnote.model.AppThemeMode
 import com.kazumaproject.markdownnote.model.HomeLayoutMode
+import com.kazumaproject.markdownnote.model.VerticalFontStyle
+import com.kazumaproject.markdownnote.model.VerticalPaperStyle
+import com.kazumaproject.markdownnote.model.VerticalTextSize
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -28,6 +31,9 @@ class AppPreferencesRepository @Inject constructor(
     private val themeKey = stringPreferencesKey("app_theme_mode")
     private val layoutKey = stringPreferencesKey("home_layout_mode")
     private val migratedKey = booleanPreferencesKey("legacy_migrated_v2")
+    private val verticalFontKey = stringPreferencesKey("vertical_font_style")
+    private val verticalPaperKey = stringPreferencesKey("vertical_paper_style")
+    private val verticalSizeKey = stringPreferencesKey("vertical_text_size")
 
     private fun widgetNoteKey(appWidgetId: Int) =
         stringPreferencesKey("widget_note_id_$appWidgetId")
@@ -44,6 +50,18 @@ class AppPreferencesRepository @Inject constructor(
         prefs[migratedKey] ?: false
     }
 
+    val verticalFontStyle: Flow<VerticalFontStyle> = context.markdownNoteDataStore.data.map { prefs ->
+        VerticalFontStyle.fromId(prefs[verticalFontKey])
+    }
+
+    val verticalPaperStyle: Flow<VerticalPaperStyle> = context.markdownNoteDataStore.data.map { prefs ->
+        VerticalPaperStyle.fromId(prefs[verticalPaperKey])
+    }
+
+    val verticalTextSize: Flow<VerticalTextSize> = context.markdownNoteDataStore.data.map { prefs ->
+        VerticalTextSize.fromId(prefs[verticalSizeKey])
+    }
+
     suspend fun setThemeMode(mode: AppThemeMode) {
         context.markdownNoteDataStore.edit { it[themeKey] = mode.id }
     }
@@ -54,6 +72,18 @@ class AppPreferencesRepository @Inject constructor(
 
     suspend fun setLegacyMigratedV2(done: Boolean) {
         context.markdownNoteDataStore.edit { it[migratedKey] = done }
+    }
+
+    suspend fun setVerticalFontStyle(style: VerticalFontStyle) {
+        context.markdownNoteDataStore.edit { it[verticalFontKey] = style.id }
+    }
+
+    suspend fun setVerticalPaperStyle(style: VerticalPaperStyle) {
+        context.markdownNoteDataStore.edit { it[verticalPaperKey] = style.id }
+    }
+
+    suspend fun setVerticalTextSize(size: VerticalTextSize) {
+        context.markdownNoteDataStore.edit { it[verticalSizeKey] = size.id }
     }
 
     suspend fun getWidgetNoteId(appWidgetId: Int): String? {

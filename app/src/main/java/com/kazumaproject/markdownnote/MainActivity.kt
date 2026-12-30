@@ -19,6 +19,9 @@ import androidx.lifecycle.lifecycleScope
 import com.kazumaproject.markdownnote.di.MarkwonProvider
 import com.kazumaproject.markdownnote.floating.FloatingStickyService
 import com.kazumaproject.markdownnote.model.EditorMode
+import com.kazumaproject.markdownnote.model.WritingDirection
+import com.kazumaproject.markdownnote.other.VerticalMarkdownHtmlBuilder
+import com.kazumaproject.markdownnote.other.VerticalStyleConfig
 import com.kazumaproject.markdownnote.ui.AppScreen
 import com.kazumaproject.markdownnote.ui.MainViewModel
 import com.kazumaproject.markdownnote.ui.editor.UnifiedEditorScreen
@@ -170,18 +173,43 @@ class MainActivity : ComponentActivity() {
                                 editorMode = uiState.editorMode,
                                 saveStatusText = uiState.saveStatusText,
                                 markwonProvider = markwonProvider,
+                                verticalFontStyle = uiState.verticalFontStyle,
+                                verticalPaperStyle = uiState.verticalPaperStyle,
+                                verticalTextSize = uiState.verticalTextSize,
                                 onBack = viewModel::navigateHome,
                                 onBodyChange = viewModel::onEditorBodyChanged,
                                 onModeChange = viewModel::setEditorMode,
+                                onToggleDirection = { viewModel.toggleWritingDirection(note.id) },
+                                onVerticalFontChange = viewModel::setVerticalFontStyle,
+                                onVerticalPaperChange = viewModel::setVerticalPaperStyle,
+                                onVerticalSizeChange = viewModel::setVerticalTextSize,
                                 onEmojiChange = { code -> viewModel.updateNoteEmoji(note.id, code) },
                                 onStickyColorChange = { color -> viewModel.updateNoteStickyColor(note.id, color) },
                                 onTogglePin = { viewModel.togglePin(note.id) },
                                 onToggleBookmark = { viewModel.toggleBookmark(note.id) },
                                 onToggleTaskOccurrence = { idx -> viewModel.toggleTaskByOccurrence(note.id, idx) },
+                                onToggleTaskLine = { lineIdx -> viewModel.toggleTaskByLine(note.id, lineIdx) },
                                 onFloatNote = { launchFloatingForNote(note.id) },
                                 onPinToWidget = { requestPinStickyWidget() },
                                 onExport = { ext, mime ->
-                                    pendingExportContent = uiState.activeNoteDraftBody
+                                    pendingExportContent = if (ext == "html" && note.writingDirectionEnum == WritingDirection.VERTICAL) {
+                                        VerticalMarkdownHtmlBuilder.buildDocument(
+                                            markdown = uiState.activeNoteDraftBody,
+                                            style = VerticalStyleConfig(
+                                                fontStyle = uiState.verticalFontStyle,
+                                                paperStyle = uiState.verticalPaperStyle,
+                                                textSizePx = uiState.verticalTextSize.px,
+                                                isDark = false,
+                                                backgroundHex = "#FFFFFF",
+                                                textHex = "#1C242C",
+                                                subTextHex = "#5B6B7A",
+                                                accentHex = "#1A8FE3",
+                                                borderHex = "#D5E2EF"
+                                            )
+                                        )
+                                    } else {
+                                        uiState.activeNoteDraftBody
+                                    }
                                     val createIntent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                                         addCategory(Intent.CATEGORY_OPENABLE)
                                         type = mime

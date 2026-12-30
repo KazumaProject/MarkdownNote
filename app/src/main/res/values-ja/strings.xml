@@ -25,6 +25,10 @@
     <string name="pin_to_widget">ホーム Widget に貼る</string>
     <string name="toggle_layout">リスト / グリッド切替</string>
     <string name="cycle_theme">テーマ切替</string>
+    <string name="writing_dir_vertical">縦書き</string>
+    <string name="writing_dir_horizontal">横書き</string>
+    <string name="writing_dir_vertical_short">縦</string>
+    <string name="writing_dir_horizontal_short">横</string>
 
     <string name="empty_notes_title">ノートがありません</string>
     <string name="empty_notes_subtitle">「新規メモ」または「クイック付箋」から作成できます。</string>

@@ -75,4 +75,23 @@ class EditorConcurrencyAndFilterTest {
         assertTrue(result.contains("- [x] Task A"))
         assertTrue(result.contains("- [ ] Task B (typed locally)"))
     }
+
+    @Test
+    fun verticalFilterAndCountAndLineToggleWorkTogether() {
+        val vNote = note("v1", "# 縦\n- [ ] 項目", status = NoteStatus.ACTIVE).copy(writingDirection = "vertical")
+        val vTrash = note("vt", "# 消\n- [ ] 項目", status = NoteStatus.TRASH).copy(writingDirection = "vertical")
+        val hNote = note("h1", "# 横", status = NoteStatus.ACTIVE)
+        val all = listOf(vNote, vTrash, hNote)
+
+        assertEquals(1, NoteEditorStateReducer.countVerticalNotes(all))
+        assertEquals(listOf("v1"), NoteEditorStateReducer.filterNotes(all, HomeFilter.Vertical, "").map { it.id })
+
+        val toggled = NoteEditorStateReducer.applyTaskToggleByLine(
+            isDirty = true,
+            localDraftBody = "# 縦\n- [ ] 項目\n追記中",
+            latestDbBody = "# 縦\n- [ ] 項目",
+            lineIndex = 1
+        )
+        assertEquals("# 縦\n- [x] 項目\n追記中", toggled)
+    }
 }

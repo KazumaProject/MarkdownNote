@@ -110,4 +110,20 @@ class FloatingWindowLifecycleLeakTest {
         owner.onDetach()
         assertEquals(Lifecycle.State.DESTROYED, owner.lifecycle.currentState)
     }
+
+    @Test
+    fun openOrFocusUsesInitialTanzakuBoundsFromFrameZero() {
+        val host = FakeHost()
+        val manager = FloatingWindowManager(host)
+        val initial = FloatingWindowConfig(
+            noteId = "v-note",
+            x = 500,
+            y = 120,
+            widthDp = 200,
+            heightDp = 420
+        )
+        val opened = manager.openOrFocus("v-note", initialConfig = initial) { Job() }
+        assertEquals(initial, opened)
+        assertEquals(initial, host.attached["v-note"])
+    }
 }

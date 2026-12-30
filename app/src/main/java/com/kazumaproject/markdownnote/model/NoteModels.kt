@@ -61,10 +61,55 @@ enum class HomeLayoutMode(val id: String) {
     }
 }
 
+enum class WritingDirection(val id: String) {
+    HORIZONTAL("horizontal"),
+    VERTICAL("vertical");
+
+    fun toggle(): WritingDirection = if (this == HORIZONTAL) VERTICAL else HORIZONTAL
+
+    companion object {
+        fun fromId(id: String?): WritingDirection =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: HORIZONTAL
+    }
+}
+
+enum class VerticalFontStyle(val id: String, val labelEn: String, val labelJa: String) {
+    MINCHO("mincho", "Mincho", "明朝"),
+    GOTHIC("gothic", "Gothic", "ゴシック");
+
+    companion object {
+        fun fromId(id: String?): VerticalFontStyle =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: MINCHO
+    }
+}
+
+enum class VerticalPaperStyle(val id: String, val labelEn: String, val labelJa: String) {
+    THEME("theme", "Theme", "標準"),
+    WASHI("washi", "Washi", "和紙"),
+    GENKO("genko", "Genko", "原稿");
+
+    companion object {
+        fun fromId(id: String?): VerticalPaperStyle =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: WASHI
+    }
+}
+
+enum class VerticalTextSize(val id: String, val px: Int, val labelEn: String, val labelJa: String) {
+    SMALL("sm", 15, "S", "小"),
+    MEDIUM("md", 18, "M", "中"),
+    LARGE("lg", 22, "L", "大");
+
+    companion object {
+        fun fromId(id: String?): VerticalTextSize =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: MEDIUM
+    }
+}
+
 sealed interface HomeFilter {
     data object All : HomeFilter
     data object Bookmarked : HomeFilter
     data object Pinned : HomeFilter
+    data object Vertical : HomeFilter
     data object Drafts : HomeFilter
     data object Trash : HomeFilter
     data class EmojiCategory(val unicode: Int) : HomeFilter

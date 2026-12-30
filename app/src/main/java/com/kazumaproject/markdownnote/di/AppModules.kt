@@ -133,7 +133,9 @@ object AppModules {
             context,
             MarkdownNoteDatabase::class.java,
             MarkdownNoteDatabase.DATABASE_NAME
-        ).build()
+        )
+            .addMigrations(MarkdownNoteDatabase.MIGRATION_1_2)
+            .build()
 
     @Provides
     @Singleton

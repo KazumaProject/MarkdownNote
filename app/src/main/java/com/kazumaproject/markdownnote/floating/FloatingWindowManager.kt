@@ -32,6 +32,7 @@ class FloatingWindowManager(
     fun openOrFocus(
         noteId: String,
         initialOffsetIndex: Int = windows.size,
+        initialConfig: FloatingWindowConfig? = null,
         startObserve: () -> Job
     ): FloatingWindowConfig {
         val existing = windows[noteId]
@@ -43,7 +44,7 @@ class FloatingWindowManager(
         }
 
         val offset = (initialOffsetIndex % 5) * 140
-        val config = FloatingWindowConfig(
+        val config = initialConfig ?: FloatingWindowConfig(
             noteId = noteId,
             x = 24 + (initialOffsetIndex % 3) * 120,
             y = 180 + offset,
