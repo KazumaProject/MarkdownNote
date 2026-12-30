@@ -28,7 +28,9 @@ object MarkdownUtils {
         data class Paragraph(val text: String) : StickyPreviewBlock()
     }
 
-    private val TASK_SOURCE_MARKER = Regex("""\\?\[([xX\s])\]""")
+    // CommonMark decodes entities and escapes before Markwon inspects the text.
+    private const val ENTITY = """&[#A-Za-z0-9]+;"""
+    private val TASK_SOURCE_MARKER = Regex("""(?:\\?\[|$ENTITY)([xX\s]|$ENTITY)(?:\\?\]|$ENTITY)""")
     private val TASK_TEXT_MARKER = Regex("""\[[xX\s]\]\s+""")
     private val LINE_BREAK = Regex("\\r\\n?|\\n")
     private val TASK_LINE_REGEX = Regex("^(\\s*[-*+]\\s+\\[)([ xX])(\\])(.*)$")
@@ -93,11 +95,15 @@ object MarkdownUtils {
         return if (snippet.length > maxChars) snippet.take(maxChars) + "…" else snippet
     }
 
-    private data class TaskMarker(val line: Int, val column: Int, val checked: Boolean) {
+    private data class TaskMarker(
+        val line: Int,
+        val mark: IntRange,
+        val labelStart: Int,
+        val checked: Boolean
+    ) {
         fun toggle(body: String): String {
             val start = if (line == 0) 0 else LINE_BREAK.findAll(body).elementAt(line - 1).range.last + 1
-            val index = start + column
-            return body.replaceRange(index, index + 1, if (checked) " " else "x")
+            return body.replaceRange(start + mark.first, start + mark.last + 1, if (checked) " " else "x")
         }
     }
 
@@ -107,23 +113,22 @@ object MarkdownUtils {
     private fun taskMarkers(body: String): List<TaskMarker> {
         if (!TASK_SOURCE_MARKER.containsMatchIn(body)) return emptyList()
         val lines = LineNumberReader(StringReader(body))
-        val candidates = mutableListOf<Pair<ListItem, TaskMarker>>()
+        val candidates = mutableListOf<Triple<ListItem, Int, MatchResult>>()
         Parser.builder().customBlockParserFactory { state, matched ->
             val item = matched.matchedBlockParser.block as? ListItem
             if (item != null && item.firstChild == null) {
-                val marker = TASK_SOURCE_MARKER.matchAt(state.line, state.nextNonSpaceIndex)?.groups?.get(1)
-                if (marker != null) {
-                    val column = marker.range.first
-                    candidates += item to TaskMarker(lines.lineNumber - 1, column, state.line[column] in "xX")
+                TASK_SOURCE_MARKER.matchAt(state.line, state.nextNonSpaceIndex)?.let { marker ->
+                    candidates += Triple(item, lines.lineNumber - 1, marker)
                 }
             }
             BlockStart.none()
         }.build().parseReader(lines)
 
-        return candidates.mapNotNull { (item, marker) ->
+        return candidates.mapNotNull { (item, line, source) ->
             val paragraph = item.firstChild as? Paragraph
-            val text = paragraph?.firstChild as? Text
-            marker.takeIf { text != null && TASK_TEXT_MARKER.matchesAt(text.literal, 0) }
+            val text = (paragraph?.firstChild as? Text)?.literal ?: return@mapNotNull null
+            if (!TASK_TEXT_MARKER.matchesAt(text, 0)) return@mapNotNull null
+            TaskMarker(line, source.groups[1]!!.range, source.range.last + 1, text[1] in "xX")
         }
     }
 
@@ -166,7 +171,7 @@ object MarkdownUtils {
 
             val task = tasks[i]
             if (task != null) {
-                val cleanText = stripMarkdownLine(raw.substring(task.column + 2))
+                val cleanText = stripMarkdownLine(raw.substring(task.labelStart))
                 blocks.add(StickyPreviewBlock.TaskItem(i, task.checked, cleanText.ifBlank { "Task" }))
                 continue
             }

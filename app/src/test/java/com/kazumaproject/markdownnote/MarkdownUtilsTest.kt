@@ -88,6 +88,13 @@ class MarkdownUtilsTest {
     }
 
     @Test
+    fun entityEncodedCheckboxKeepsItsPositionInTheTaskList() {
+        val md = "- &#91; &#93; encoded\n- [ ] next"
+        assertEquals(md.replace("&#91; &#93;", "&#91;x&#93;"), MarkdownUtils.toggleTaskAtOccurrence(md, 0))
+        assertEquals(md.replace("[ ] next", "[x] next"), MarkdownUtils.toggleTaskAtOccurrence(md, 1))
+    }
+
+    @Test
     fun formattingWrapsBackwardsSelection() {
         val result = MarkdownUtils.applyMarkdownFormat("hello world", 11, 6, MarkdownFormatAction.BOLD)
         assertEquals("hello **world**", result.text)
