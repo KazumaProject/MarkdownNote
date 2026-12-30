@@ -17,6 +17,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import io.noties.markwon.AbstractMarkwonPlugin
 import io.noties.markwon.Markwon
+import io.noties.markwon.MarkwonPlugin
 import io.noties.markwon.MarkwonSpansFactory
 import io.noties.markwon.ext.latex.JLatexMathPlugin
 import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
@@ -36,6 +37,9 @@ import io.noties.markwon.syntax.Prism4jThemeDarkula
 import io.noties.markwon.syntax.Prism4jThemeDefault
 import io.noties.markwon.syntax.SyntaxHighlightPlugin
 import io.noties.prism4j.Prism4j
+import org.commonmark.ext.gfm.tables.internal.TableBlockParser
+import org.commonmark.parser.Parser
+import org.commonmark.parser.block.BlockStart
 import javax.inject.Singleton
 
 data class MarkwonProvider(
@@ -43,6 +47,23 @@ data class MarkwonProvider(
     val dark: Markwon
 ) {
     fun forTheme(isDark: Boolean): Markwon = if (isDark) dark else light
+}
+
+// CommonMark 0.13 copies the entire growing paragraph for every possible
+// header. Only a single-line header followed by a pipe separator can match.
+// Keep Markwon’s table rendering and let the original factory validate the syntax.
+private class NoteTablePlugin(context: Context) : MarkwonPlugin by TablePlugin.create(context) {
+    override fun configureParser(builder: Parser.Builder) {
+        val tables = TableBlockParser.Factory()
+        builder.customBlockParserFactory { state, matched ->
+            val header = matched.paragraphContent
+            if (header == null || state.line.indexOf('|', state.index) < 0 || header.lastIndexOf('\n') >= 0) {
+                BlockStart.none()
+            } else {
+                tables.tryStart(state, matched)
+            }
+        }
+    }
 }
 
 @Module
@@ -63,7 +84,7 @@ object AppModules {
 
     private fun buildMarkwon(context: Context, syntaxTheme: Prism4jTheme): Markwon =
         Markwon.builder(context)
-            .usePlugin(TablePlugin.create(context))
+            .usePlugin(NoteTablePlugin(context))
             .usePlugin(HtmlPlugin.create())
             .usePlugin(TaskListPlugin.create(context))
             .usePlugin(LinkifyPlugin.create())

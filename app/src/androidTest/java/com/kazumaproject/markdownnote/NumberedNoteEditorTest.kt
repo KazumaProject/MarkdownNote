@@ -3,7 +3,9 @@ package com.kazumaproject.markdownnote
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.view.View
 import android.view.View.MeasureSpec
+import android.view.accessibility.AccessibilityEvent
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import androidx.compose.ui.text.TextRange
@@ -51,6 +53,35 @@ class NumberedNoteEditorTest {
                 bitmap.recycle()
             }
         }
+    }
+
+    @Test
+    fun longParagraphAndAccessibilityEventsRecoverAfterReplacingText() = instrumentation.runOnMainSync {
+        val view = NumberedNoteEditor(instrumentation.targetContext)
+        val longLine = "文".repeat(100_000)
+        view.show(TextFieldValue(longLine, TextRange(longLine.length)))
+        assertEquals(View.LAYER_TYPE_SOFTWARE, view.layerType)
+
+        val selection = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED)
+        view.onInitializeAccessibilityEvent(selection)
+        view.onPopulateAccessibilityEvent(selection)
+        assertEquals(longLine.length, selection.fromIndex)
+        assertEquals(longLine.length, selection.toIndex)
+        assertTrue(selection.text.isEmpty())
+
+        view.show(TextFieldValue("短い文"))
+        assertEquals(View.LAYER_TYPE_NONE, view.layerType)
+        val replacement = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED)
+        replacement.beforeText = longLine
+        view.onPopulateAccessibilityEvent(replacement)
+        assertEquals(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, replacement.eventType)
+        assertEquals(AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT, replacement.contentChangeTypes)
+        assertEquals(null, replacement.beforeText)
+
+        val normal = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED)
+        view.onPopulateAccessibilityEvent(normal)
+        assertEquals(AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED, normal.eventType)
+        assertEquals("短い文", normal.text.single().toString())
     }
 
     @Test
