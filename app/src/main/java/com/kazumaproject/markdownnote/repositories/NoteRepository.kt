@@ -1,78 +1,133 @@
 package com.kazumaproject.markdownnote.repositories
 
-import com.kazumaproject.markdownnote.database.note.NoteDao
-import com.kazumaproject.markdownnote.database.note.NoteEntity
-import com.kazumaproject.markdownnote.database.note_bookmark.NoteBookMarkDao
-import com.kazumaproject.markdownnote.database.note_bookmark.NoteBookMarkEntity
-import com.kazumaproject.markdownnote.database.note_draft.NoteDraftDao
-import com.kazumaproject.markdownnote.database.note_draft.NoteDraftEntity
-import com.kazumaproject.markdownnote.database.note_trash.NoteTrashDao
-import com.kazumaproject.markdownnote.database.note_trash.NoteTrashEntity
+import android.content.Context
+import com.kazumaproject.markdownnote.database.v2.LegacyDatabaseMigrator
+import com.kazumaproject.markdownnote.database.v2.UnifiedNoteDao
+import com.kazumaproject.markdownnote.database.v2.UnifiedNoteEntity
+import com.kazumaproject.markdownnote.model.NoteStatus
+import com.kazumaproject.markdownnote.model.StickyColor
+import com.kazumaproject.markdownnote.other.MarkdownUtils
+import com.kazumaproject.markdownnote.widget.WidgetUpdater
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import java.util.UUID
 import javax.inject.Inject
+import javax.inject.Singleton
 
+@Singleton
 class NoteRepository @Inject constructor(
-    private val noteDao: NoteDao,
-    private val noteDraftDao: NoteDraftDao,
-    private val noteTrashDao: NoteTrashDao,
-    private val noteBookMarkDao: NoteBookMarkDao
+    @ApplicationContext private val context: Context,
+    private val unifiedNoteDao: UnifiedNoteDao,
+    private val legacyDatabaseMigrator: LegacyDatabaseMigrator
 ) {
-    suspend fun insertNote(note: NoteEntity){
-        noteDao.insertNote(note = note)
+    fun observeAllNotes(): Flow<List<UnifiedNoteEntity>> = unifiedNoteDao.observeAllNotes()
+
+    fun observeNoteById(id: String): Flow<UnifiedNoteEntity?> = unifiedNoteDao.observeNoteById(id)
+
+    suspend fun getAllNotesOnce(): List<UnifiedNoteEntity> = unifiedNoteDao.getAllNotesOnce()
+
+    suspend fun getNoteById(id: String): UnifiedNoteEntity? = unifiedNoteDao.getNoteById(id)
+
+    suspend fun ensureLegacyMigrated() {
+        legacyDatabaseMigrator.migrateIfNeeded()
     }
 
-    suspend fun insertBookmarkedNote(bookmarkedNote: NoteBookMarkEntity){
-        noteBookMarkDao.insertBookmarkNote(note = bookmarkedNote)
+    suspend fun createNote(
+        body: String = "",
+        emojiUnicode: Int = MarkdownUtils.DEFAULT_EMOJI_CODEPOINT,
+        stickyColor: StickyColor = StickyColor.NONE,
+        isPinned: Boolean = stickyColor != StickyColor.NONE,
+        status: NoteStatus = NoteStatus.ACTIVE
+    ): UnifiedNoteEntity {
+        val now = System.currentTimeMillis()
+        val note = UnifiedNoteEntity(
+            id = UUID.randomUUID().toString(),
+            body = body,
+            emojiUnicode = emojiUnicode,
+            status = status.id,
+            isBookmarked = false,
+            isPinned = isPinned,
+            stickyColor = stickyColor.id,
+            createdAt = now,
+            updatedAt = now
+        )
+        unifiedNoteDao.upsertNote(note)
+        notifyWidgets()
+        return note
     }
 
-    suspend fun insertDraftNote(draftNote: NoteDraftEntity){
-        noteDraftDao.insertDraftNote(note = draftNote)
+    suspend fun upsertNote(note: UnifiedNoteEntity) {
+        unifiedNoteDao.upsertNote(note)
+        notifyWidgets()
     }
 
-    suspend fun insertTrashNote(trashNote: NoteTrashEntity){
-        noteTrashDao.insertTrashNote(note = trashNote)
+    suspend fun upsertNotes(notes: List<UnifiedNoteEntity>) {
+        if (notes.isEmpty()) return
+        unifiedNoteDao.upsertNotes(notes)
+        notifyWidgets()
     }
 
-    suspend fun insertNotes(notes: List<NoteEntity>){
-        notes.forEach { insertNote(it)}
+    suspend fun updateBody(id: String, body: String) {
+        unifiedNoteDao.updateBody(id, body, System.currentTimeMillis())
+        notifyWidgets()
     }
 
-    suspend fun deleteNote(noteID: String){
-        noteDao.deleteNoteById(noteID = noteID)
+    suspend fun updateEmoji(id: String, emojiUnicode: Int) {
+        unifiedNoteDao.updateEmoji(id, emojiUnicode, System.currentTimeMillis())
+        notifyWidgets()
     }
 
-    suspend fun deleteBookmarkedNote(noteID: String){
-        noteBookMarkDao.deleteBookmarkNoteById(noteID = noteID)
+    suspend fun updateStickyColor(id: String, stickyColor: StickyColor) {
+        unifiedNoteDao.updateStickyColor(id, stickyColor.id, System.currentTimeMillis())
+        notifyWidgets()
     }
 
-    suspend fun deleteDraftNote(noteID: String){
-        noteDraftDao.deleteDraftNoteById(noteID = noteID)
+    suspend fun updatePinned(id: String, isPinned: Boolean) {
+        unifiedNoteDao.updatePinned(id, isPinned, System.currentTimeMillis())
+        notifyWidgets()
     }
 
-    suspend fun deleteTrashNote(noteID: String){
-        noteTrashDao.deleteTrashNoteById(noteID = noteID)
+    suspend fun updateBookmarked(id: String, isBookmarked: Boolean) {
+        unifiedNoteDao.updateBookmarked(id, isBookmarked)
+        notifyWidgets()
     }
 
-    suspend fun getNoteById(noteID: String) = noteDao.getNoteById(noteID = noteID)
-
-    suspend fun getDraftNoteById(draft_note_id: String) = noteDraftDao.getDraftNoteById(draft_note_id)
-
-    suspend fun getBookmarkedNoteById(noteID: String) = noteBookMarkDao.getBookmarkNoteById(noteID = noteID)
-
-    fun getAllNotes(): Flow<List<NoteEntity>> {
-        return noteDao.getAllNotes()
-    }
-    fun getAllDraftNotes(): Flow<List<NoteDraftEntity>> {
-        return noteDraftDao.getAllDraftNotes()
+    suspend fun updateStatus(id: String, status: NoteStatus) {
+        unifiedNoteDao.updateStatus(id, status.id, System.currentTimeMillis())
+        notifyWidgets()
     }
 
-    fun getAllTrashNotes(): Flow<List<NoteTrashEntity>> {
-        return noteTrashDao.getAllTrashNotes()
+    suspend fun deleteNotePermanently(id: String) {
+        unifiedNoteDao.deleteNoteById(id)
+        notifyWidgets()
     }
 
-    fun getAllBookmarkNotes(): Flow<List<NoteBookMarkEntity>> {
-        return noteBookMarkDao.getAllBookmarkNotes()
+    suspend fun toggleTaskAtLine(id: String, lineIndex: Int) {
+        val current = unifiedNoteDao.getNoteById(id) ?: return
+        val updated = MarkdownUtils.toggleTaskAtLine(current.body, lineIndex)
+        if (updated != current.body) {
+            unifiedNoteDao.updateBody(id, updated, System.currentTimeMillis())
+            notifyWidgets()
+        }
     }
 
+    suspend fun toggleTaskAtOccurrence(id: String, occurrenceIndex: Int) {
+        val current = unifiedNoteDao.getNoteById(id) ?: return
+        val updated = MarkdownUtils.toggleTaskAtOccurrence(current.body, occurrenceIndex)
+        if (updated != current.body) {
+            unifiedNoteDao.updateBody(id, updated, System.currentTimeMillis())
+            notifyWidgets()
+        }
+    }
 
+    suspend fun cycleStickyColor(id: String) {
+        val current = unifiedNoteDao.getNoteById(id) ?: return
+        val next = current.stickyColorEnum.nextStickyTint()
+        unifiedNoteDao.updateStickyColor(id, next.id, System.currentTimeMillis())
+        notifyWidgets()
+    }
+
+    private fun notifyWidgets() {
+        runCatching { WidgetUpdater.scheduleRefresh(context) }
+    }
 }

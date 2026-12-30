@@ -1,554 +1,340 @@
 package com.kazumaproject.markdownnote
 
-import android.annotation.SuppressLint
-import android.app.Activity
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Intent
-import android.content.res.ColorStateList
-import android.database.Cursor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.OpenableColumns
-import android.view.View
-import android.widget.Switch
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.annotation.RequiresApi
-import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
-import androidx.core.view.GravityCompat
-import androidx.core.view.isVisible
-import androidx.navigation.findNavController
-import androidx.navigation.ui.setupActionBarWithNavController
-import androidx.recyclerview.widget.LinearLayoutManager
-import com.google.android.material.snackbar.Snackbar
-import com.kazumaproject.markdownnote.adapters.DrawerParentRecyclerViewAdapter
-import com.kazumaproject.markdownnote.database.note.NoteEntity
-import com.kazumaproject.markdownnote.databinding.ActivityMainBinding
-import com.kazumaproject.markdownnote.drawer.model.DrawerItem
-import com.kazumaproject.markdownnote.drawer.model.DrawerItemType
-import com.kazumaproject.markdownnote.drawer.model.DrawerParentItem
-import com.kazumaproject.markdownnote.drawer.model.DrawerSelectedItem
-import com.kazumaproject.markdownnote.other.*
-import com.kazumaproject.markdownnote.ui.create_edit.CreateEditFragmentDirections
-import com.kazumaproject.markdownnote.ui.home.HomeFragmentDirections
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import com.kazumaproject.markdownnote.di.MarkwonProvider
+import com.kazumaproject.markdownnote.floating.FloatingStickyService
+import com.kazumaproject.markdownnote.model.EditorMode
+import com.kazumaproject.markdownnote.ui.AppScreen
+import com.kazumaproject.markdownnote.ui.MainViewModel
+import com.kazumaproject.markdownnote.ui.editor.UnifiedEditorScreen
+import com.kazumaproject.markdownnote.ui.home.HomeScreen
+import com.kazumaproject.markdownnote.ui.settings.SettingsScreen
+import com.kazumaproject.markdownnote.ui.theme.MarkdownNoteTheme
+import com.kazumaproject.markdownnote.widget.SingleStickyWidgetReceiver
 import dagger.hilt.android.AndroidEntryPoint
-import timber.log.Timber
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.BufferedReader
-import java.io.IOException
 import java.io.InputStreamReader
-import java.util.UUID
+import javax.inject.Inject
 
 @AndroidEntryPoint
-class MainActivity : AppCompatActivity() {
+class MainActivity : ComponentActivity() {
 
-    private lateinit var binding : ActivityMainBinding
-    private val viewModel : MainViewModel by viewModels()
-    private var drawerParentRecyclerViewAdapter: DrawerParentRecyclerViewAdapter? = null
+    private val viewModel: MainViewModel by viewModels()
 
-    @SuppressLint("UseSwitchCompatOrMaterialCode")
+    @Inject
+    lateinit var markwonProvider: MarkwonProvider
+
+    private var pendingExportContent: String? = null
+    private var pendingFloatingNoteId: String? = null
+    private var pendingFloatingQuick: Boolean = false
+
+    private val importTextLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            uri ?: return@registerForActivityResult
+            lifecycleScope.launch(Dispatchers.IO) {
+                val text = readUriText(uri)
+                withContext(Dispatchers.Main) {
+                    viewModel.importTextContent(text)
+                }
+            }
+        }
+
+    private val importJsonLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            uri ?: return@registerForActivityResult
+            lifecycleScope.launch(Dispatchers.IO) {
+                val text = readUriText(uri)
+                withContext(Dispatchers.Main) {
+                    viewModel.importBackupJson(text)
+                }
+            }
+        }
+
+    private val saveBackupLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+            uri ?: return@registerForActivityResult
+            lifecycleScope.launch(Dispatchers.IO) {
+                val json = viewModel.buildBackupJson()
+                val ok = writeUriText(uri, json)
+                withContext(Dispatchers.Main) {
+                    viewModel.showMessage(if (ok) "Backup saved" else "Failed to save backup")
+                }
+            }
+        }
+
+    private val exportNoteLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val content = pendingExportContent
+            pendingExportContent = null
+            if (result.resultCode != RESULT_OK) return@registerForActivityResult
+            val uri = result.data?.data ?: return@registerForActivityResult
+            if (content == null) return@registerForActivityResult
+            lifecycleScope.launch(Dispatchers.IO) {
+                val ok = writeUriText(uri, content)
+                withContext(Dispatchers.Main) {
+                    viewModel.showMessage(if (ok) "Note exported" else "Export failed")
+                }
+            }
+        }
+
+    private val overlayPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            if (Settings.canDrawOverlays(this)) {
+                val noteId = pendingFloatingNoteId
+                val quick = pendingFloatingQuick
+                pendingFloatingNoteId = null
+                pendingFloatingQuick = false
+                if (noteId != null) {
+                    FloatingStickyService.startWithNote(this, noteId)
+                } else if (quick) {
+                    FloatingStickyService.startQuickSticky(this)
+                }
+            } else {
+                pendingFloatingNoteId = null
+                pendingFloatingQuick = false
+                viewModel.showMessage("Overlay permission denied")
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        binding = ActivityMainBinding.inflate(layoutInflater)
-        setContentView(binding.root)
-        supportActionBar?.hide()
+        enableEdgeToEdge()
+        handleIncomingIntent(intent)
 
-        drawerParentRecyclerViewAdapter = DrawerParentRecyclerViewAdapter()
+        setContent {
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-        setupActionBarWithNavController(findNavController(R.id.navHostFragment))
-
-        collectLatestLifecycleFlow(viewModel.fragmentAndFloatingButtonState){ fragmentAndFloatingButtonState ->
-            setAppBottomBarAppearanceByFragmentType(
-                fragmentAndFloatingButtonState.currentFragmentType,
-                fragmentAndFloatingButtonState.floatingButtonState,
-                fragmentAndFloatingButtonState.hasFocus,
-                fragmentAndFloatingButtonState.drawerItemInShow
-            )
-            setFloatingButton(fragmentAndFloatingButtonState.currentFragmentType, fragmentAndFloatingButtonState.drawerItemInShow)
-            binding.addFloatingButton.alpha = if (fragmentAndFloatingButtonState.floatingButtonState) 1.0f else 0.5f
-            setBottomAppBar(
-                fragmentAndFloatingButtonState.currentFragmentType,
-                fragmentAndFloatingButtonState.hasFocus
-            )
-        }
-
-        collectLatestLifecycleFlow(viewModel.markdown_switch_state){ state ->
-            val markdownSwitch = Switch(this@MainActivity)
-            markdownSwitch.isChecked = state
-            if (state) KeyboardHelper.hideKeyboardAndClearFocus(this)
-            markdownSwitch.setOnCheckedChangeListener { _, isChecked ->
-                viewModel.updateMarkdownSwitchState(isChecked)
-            }
-            val bottomAppBarItemPreviewRawChange = binding.bottomAppBar.menu.findItem(R.id.bottom_app_bar_item_preview_raw_change)
-            bottomAppBarItemPreviewRawChange.actionView = markdownSwitch
-        }
-
-        collectLatestLifecycleFlow(viewModel.dataBaseValues){ value ->
-            drawerParentRecyclerViewAdapter?.let { drawerAdapter ->
-                val drawer_parent_items = mutableListOf<DrawerParentItem>()
-                val mainDrawerItems = DrawerParentItem(
-                    parentTitle = getString(R.string.app_name),
-                    childList = getMainDrawerItems(value)
-                )
-                drawer_parent_items.add(mainDrawerItems)
-                val emojiDrawerItems = DrawerParentItem(
-                    parentTitle = getString(R.string.emoji_string),
-                    childList = getEmojiDrawerItems(value.allNotes)
-                )
-                drawer_parent_items.add(emojiDrawerItems)
-                val navigationDrawerItems = DrawerParentItem(
-                    parentTitle = getString(R.string.general_string),
-                    childList = getNavigationDrawerItem()
-                )
-                drawer_parent_items.add(navigationDrawerItems)
-                drawerAdapter.parent_drawer_item_list = drawer_parent_items.toList()
-                binding.drawerRecyclerView.apply {
-                    this.adapter = drawerAdapter
-                    this.layoutManager = LinearLayoutManager(this@MainActivity)
+            LaunchedEffect(uiState.currentScreen, uiState.activeNoteId) {
+                // Keep state consistent when an editor note is removed externally
+                if (uiState.currentScreen == AppScreen.EDITOR &&
+                    uiState.isReady &&
+                    uiState.activeNoteId != null &&
+                    uiState.notes.isNotEmpty() &&
+                    uiState.activeNote == null
+                ) {
+                    viewModel.navigateHome()
                 }
-                drawerAdapter.setOnItemClickListener { drawerItem, i ->
-                    Timber.d("clicked drawer item: $drawerItem\nindex: $i")
-                    binding.bottomAppBar.performShow()
-                    binding.drawerLayout.closeDrawer(GravityCompat.START)
-                    when(drawerItem.type){
-                        is DrawerItemType.FilterNotes -> {
-                            when(i){
-                                0 -> viewModel.updateCurrentSelectedDrawerItem(DrawerSelectedItem.AllNotes)
-                                1 -> viewModel.updateCurrentSelectedDrawerItem(DrawerSelectedItem.BookmarkedNotes)
-                                2 -> viewModel.updateCurrentSelectedDrawerItem(DrawerSelectedItem.DraftNotes)
-                                3 -> viewModel.updateCurrentSelectedDrawerItem(DrawerSelectedItem.TrashNotes)
-                            }
-                        }
-                        is DrawerItemType.CategoryEmoji -> {
-                            drawerItem.emojiUnicode?.let { unicode ->
-                                viewModel.updateCurrentSelectedDrawerItem(DrawerSelectedItem.EmojiCategory(
-                                    unicode = unicode,
-                                    index = i
-                                ))
-                            }
-                        }
-                        is DrawerItemType.Navigation -> {
-                            when(i){
-                                0 ->{
-                                    viewModel.updateCurrentSelectedDrawerItem(
-                                        DrawerSelectedItem.ReadFile
-                                    )
-                                    selectFileByUri()
-                                }
-                                1 ->{
-                                    viewModel.updateCurrentSelectedDrawerItem(
-                                        DrawerSelectedItem.ReadApplicationFile
-                                    )
-                                    selectJsonFileByUri()
-                                }
-                                2 ->{
-                                    viewModel.updateCurrentSelectedDrawerItem(
-                                        DrawerSelectedItem.GoToSettings
-                                    )
-                                    findNavController(R.id.navHostFragment).navigate(
-                                        HomeFragmentDirections.actionHomeFragmentToSettingFragment()
-                                    )
-                                }
-                            }
+            }
 
-                        }
+            MarkdownNoteTheme(themeMode = uiState.themeMode) {
+                when (uiState.currentScreen) {
+                    AppScreen.HOME -> {
+                        HomeScreen(
+                            uiState = uiState,
+                            onSearchQueryChange = viewModel::setSearchQuery,
+                            onSelectFilter = viewModel::setFilter,
+                            onToggleLayout = viewModel::toggleHomeLayout,
+                            onCycleTheme = viewModel::cycleThemeMode,
+                            onOpenNote = { id -> viewModel.openNote(id, EditorMode.PREVIEW) },
+                            onCreateNote = { viewModel.createAndOpenNote(isQuickSticky = false) },
+                            onCreateQuickSticky = { viewModel.createAndOpenNote(isQuickSticky = true) },
+                            onFloatNote = { id -> launchFloatingForNote(id) },
+                            onTogglePin = viewModel::togglePin,
+                            onToggleBookmark = viewModel::toggleBookmark,
+                            onMoveToTrash = { id -> viewModel.moveToTrash(id, fromEditor = false) },
+                            onRestoreNote = { id -> viewModel.restoreNote(id) },
+                            onDeletePermanently = viewModel::deletePermanently,
+                            onImportTextFile = {
+                                importTextLauncher.launch(arrayOf("text/*", "application/octet-stream"))
+                            },
+                            onImportJsonBackup = {
+                                importJsonLauncher.launch(arrayOf("application/json", "text/*"))
+                            },
+                            onSaveJsonBackup = {
+                                saveBackupLauncher.launch("markdown_note_backup_${System.currentTimeMillis()}.json")
+                            },
+                            onLaunchQuickFloating = { launchQuickFloating() },
+                            onOpenSettings = viewModel::openSettings,
+                            onUndoSnackbar = viewModel::undoSnackbar,
+                            onDismissSnackbar = viewModel::dismissSnackbar
+                        )
                     }
-                }
-            }
-            getEmojiDrawerItems(value.allNotes)
-
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.O)
-    override fun onStart() {
-        super.onStart()
-        changeIconColorByTheme()
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        drawerParentRecyclerViewAdapter = null
-    }
-
-    private fun selectFileByUri(){
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "text/*"
-        }
-        resultLauncher.launch(intent)
-    }
-
-    private fun selectJsonFileByUri(){
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/json"
-        }
-        resultLauncher.launch(intent)
-    }
-
-
-    private var resultLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val data: Intent? = result.data
-            data?.data?.also { uri ->
-                val returnCursor: Cursor? = contentResolver.query(uri, null, null, null, null)
-                val nameIndex: Int? = returnCursor?.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                returnCursor?.moveToFirst()
-                nameIndex?.let { index ->
-                    val content: String = readTextFile(uri)
-                    try {
-                        content.let { contents ->
-                            Timber.d("selected contents: $contents")
-                            findNavController(R.id.navHostFragment).navigate(
-                                HomeFragmentDirections.actionHomeFragmentToDraftFragment(
-                                    noteId = contents,
-                                    drawerSelectedItem = DrawerSelectedItemInShow.READ_FILE.name,
-                                    noteType = NoteType.READ_FILE.name
-                                )
+                    AppScreen.EDITOR -> {
+                        val note = uiState.activeNote
+                        if (note != null) {
+                            UnifiedEditorScreen(
+                                note = note,
+                                draftBody = uiState.activeNoteDraftBody,
+                                editorMode = uiState.editorMode,
+                                saveStatusText = uiState.saveStatusText,
+                                markwonProvider = markwonProvider,
+                                onBack = viewModel::navigateHome,
+                                onBodyChange = viewModel::onEditorBodyChanged,
+                                onModeChange = viewModel::setEditorMode,
+                                onEmojiChange = { code -> viewModel.updateNoteEmoji(note.id, code) },
+                                onStickyColorChange = { color -> viewModel.updateNoteStickyColor(note.id, color) },
+                                onTogglePin = { viewModel.togglePin(note.id) },
+                                onToggleBookmark = { viewModel.toggleBookmark(note.id) },
+                                onToggleTaskOccurrence = { idx -> viewModel.toggleTaskByOccurrence(note.id, idx) },
+                                onFloatNote = { launchFloatingForNote(note.id) },
+                                onPinToWidget = { requestPinStickyWidget() },
+                                onExport = { ext, mime ->
+                                    pendingExportContent = uiState.activeNoteDraftBody
+                                    val createIntent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                        addCategory(Intent.CATEGORY_OPENABLE)
+                                        type = mime
+                                        putExtra(Intent.EXTRA_TITLE, "markdown_note_${System.currentTimeMillis()}.$ext")
+                                    }
+                                    exportNoteLauncher.launch(createIntent)
+                                },
+                                onMoveToTrash = { viewModel.moveToTrash(note.id, fromEditor = true) }
                             )
                         }
-                    }catch (e: Exception){
-                        Snackbar.make(
-                            binding.root,
-                            "Saved text is not valid.",
-                            Snackbar.LENGTH_LONG
-                        ).show()
-                        e.printStackTrace()
                     }
-                }
-
-            }
-        }
-    }
-
-    private fun readTextFile(uri: Uri): String {
-        var reader: BufferedReader? = null
-        val builder = StringBuilder()
-        try {
-            reader = BufferedReader(InputStreamReader(contentResolver?.openInputStream(uri)))
-            var line: String?
-            while (reader.readLine().also { line = it } != null) {
-                builder.append(line + "\n")
-            }
-        } catch (e: IOException) {
-            e.printStackTrace()
-        } finally {
-            if (reader != null) {
-                try {
-                    reader.close()
-                } catch (e: IOException) {
-                    e.printStackTrace()
-                }
-            }
-        }
-        return builder.toString()
-    }
-
-    private fun setAppBottomBarAppearanceByFragmentType(
-        type: FragmentType,
-        isEnable: Boolean,
-        hasFocus: Boolean,
-        drawerSelectedItemInShow: String
-    ){
-        when(type){
-            is FragmentType.HomeFragment -> {
-                setBottomAppBarMenuItemsVisibility(
-                    visibility = true,
-                    switchVisibility = false,
-                    hasFocus,
-                    unicodeVisibility = false,
-                    switchVisibilityInShow = false,
-                    drawerSelectedItemInShow = drawerSelectedItemInShow,
-                    deleteNoteVisibility = false,
-                    restoreNoteVisibility = false,
-                    type
-                )
-                binding.addFloatingButton.apply {
-                    setImageResource(R.drawable.baseline_add_24)
-                    isEnabled = isEnable
-                }
-            }
-            is FragmentType.CreateEditFragment -> {
-                setBottomAppBarMenuItemsVisibility(
-                    visibility = false,
-                    switchVisibility = true,
-                    hasFocus,
-                    unicodeVisibility = false,
-                    switchVisibilityInShow = false,
-                    drawerSelectedItemInShow = drawerSelectedItemInShow,
-                    deleteNoteVisibility = false,
-                    restoreNoteVisibility = false,
-                    type
-                )
-                binding.addFloatingButton.apply {
-                    setImageResource(R.drawable.diskette)
-                    isEnabled = isEnable
-                }
-            }
-            is FragmentType.DraftFragment -> {
-                setBottomAppBarMenuItemsVisibility(
-                    visibility = false,
-                    switchVisibility = false,
-                    hasFocus,
-                    unicodeVisibility = true,
-                    switchVisibilityInShow = true,
-                    drawerSelectedItemInShow = drawerSelectedItemInShow,
-                    deleteNoteVisibility = true,
-                    restoreNoteVisibility = false,
-                    type
-                )
-                binding.addFloatingButton.apply {
-                    setImageResource(R.drawable.diskette)
-                    isEnabled = isEnable
-                }
-            }
-            is FragmentType.SettingFragment -> {
-                setBottomAppBarMenuItemsVisibility(
-                    visibility = false,
-                    switchVisibility = false,
-                    hasFocus,
-                    unicodeVisibility = false,
-                    switchVisibilityInShow = false,
-                    drawerSelectedItemInShow = drawerSelectedItemInShow,
-                    deleteNoteVisibility = false,
-                    restoreNoteVisibility = false,
-                    type
-                )
-                binding.addFloatingButton.apply {
-                    setImageResource(R.drawable.settings)
-                    isEnabled = isEnable
+                    AppScreen.SETTINGS -> {
+                        SettingsScreen(
+                            themeMode = uiState.themeMode,
+                            onSelectTheme = viewModel::setThemeMode,
+                            onBack = viewModel::navigateHome,
+                            onSaveBackup = {
+                                saveBackupLauncher.launch("markdown_note_backup_${System.currentTimeMillis()}.json")
+                            },
+                            onLoadBackup = {
+                                importJsonLauncher.launch(arrayOf("application/json", "text/*"))
+                            },
+                            onRequestOverlayPermission = { openOverlayPermissionSettings() },
+                            onLaunchQuickFloating = { launchQuickFloating() },
+                            onShowMessage = viewModel::showMessage
+                        )
+                    }
                 }
             }
         }
     }
 
-    @SuppressLint("UseSwitchCompatOrMaterialCode")
-    private fun setBottomAppBar(fragmentType: FragmentType, hasFocus: Boolean) = binding.bottomAppBar.apply {
-
-        setOnMenuItemClickListener { item ->
-            when(item.itemId){
-                R.id.bottom_bar_item_draft -> {
-                    binding.drawerLayout.openDrawer(GravityCompat.START)
-                }
-            }
-            return@setOnMenuItemClickListener true
-        }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun setFloatingButton(
-        fragmentType: FragmentType,
-        selectedItemInShow: String
-    ) = binding.addFloatingButton.apply {
-        when(fragmentType){
-            is FragmentType.HomeFragment ->{
-                isVisible = true
-                setOnClickListener {
-                    binding.bottomAppBar.performShow()
-                    findNavController(R.id.navHostFragment).navigate(
-                        HomeFragmentDirections.actionHomeFragmentToCreateEditFragment()
-                    )
-                }
-            }
-            is FragmentType.CreateEditFragment ->{
-                isVisible = true
-                setOnClickListener {
-                    binding.bottomAppBar.performShow()
-                    viewModel.updateSaveClicked(true)
-                    findNavController(R.id.navHostFragment).navigate(
-                        CreateEditFragmentDirections.actionCreateEditFragmentToHomeFragment()
-                    )
-                }
-            }
-            is FragmentType.DraftFragment ->{
-                when(selectedItemInShow){
-                    DrawerSelectedItemInShow.ALL_NOTE.name ->{
-                        isVisible = false
-                        setOnClickListener {
-                            binding.bottomAppBar.performShow()
-                            viewModel.updateSaveClickedInShow(true)
-                        }
-                    }
-                    DrawerSelectedItemInShow.BOOKMARKED.name ->{
-                        isVisible = false
-                        setOnClickListener {
-                            binding.bottomAppBar.performShow()
-                            viewModel.updateSaveClickedInShow(true)
-                        }
-                    }
-                    DrawerSelectedItemInShow.DRAFTS.name ->{
-                        isVisible = true
-                        setOnClickListener {
-                            binding.bottomAppBar.performShow()
-                            viewModel.updateSaveClickedInShow(true)
-                        }
-                    }
-                    DrawerSelectedItemInShow.TRASH.name ->{
-                        isVisible = false
-                        setOnClickListener {
+    override fun onStop() {
+        viewModel.flushPendingSave()
+        super.onStop()
+    }
 
-                        }
-                    }
-                    DrawerSelectedItemInShow.EMOJI.name ->{
-                        isVisible = false
-                        setOnClickListener {
-                            binding.bottomAppBar.performShow()
-                            viewModel.updateSaveClickedInShow(true)
-                        }
-                    }
-                    DrawerSelectedItemInShow.READ_FILE.name ->{
-                        isVisible = true
-                        setOnClickListener {
-                            binding.bottomAppBar.performShow()
-                            viewModel.updateSaveClickedInShow(true)
-                        }
-                    }
+    private fun handleIncomingIntent(intent: Intent?) {
+        intent ?: return
+        when {
+            intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true -> {
+                val shared = intent.getStringExtra(Intent.EXTRA_TEXT)
+                if (!shared.isNullOrBlank()) {
+                    viewModel.createAndOpenNote(isQuickSticky = false, initialBody = shared)
                 }
             }
-            is FragmentType.SettingFragment ->{
-                isVisible = false
+            intent.hasExtra(EXTRA_LAUNCH_FLOATING_NOTE_ID) -> {
+                val noteId = intent.getStringExtra(EXTRA_LAUNCH_FLOATING_NOTE_ID)
+                intent.removeExtra(EXTRA_LAUNCH_FLOATING_NOTE_ID)
+                if (!noteId.isNullOrBlank()) launchFloatingForNote(noteId)
+            }
+            intent.getBooleanExtra(EXTRA_LAUNCH_FLOATING_QUICK, false) -> {
+                intent.removeExtra(EXTRA_LAUNCH_FLOATING_QUICK)
+                launchQuickFloating()
+            }
+            intent.hasExtra(EXTRA_OPEN_NOTE_ID) -> {
+                val noteId = intent.getStringExtra(EXTRA_OPEN_NOTE_ID)
+                intent.removeExtra(EXTRA_OPEN_NOTE_ID)
+                if (!noteId.isNullOrBlank()) viewModel.openNote(noteId, EditorMode.PREVIEW)
+            }
+            intent.getBooleanExtra(EXTRA_CREATE_QUICK_STICKY, false) -> {
+                intent.removeExtra(EXTRA_CREATE_QUICK_STICKY)
+                viewModel.createAndOpenNote(isQuickSticky = true)
+            }
+            intent.getBooleanExtra(EXTRA_CREATE_NEW_NOTE, false) -> {
+                intent.removeExtra(EXTRA_CREATE_NEW_NOTE)
+                viewModel.createAndOpenNote(isQuickSticky = false)
             }
         }
     }
 
-    private fun setBottomAppBarMenuItemsVisibility(
-        visibility: Boolean,
-        switchVisibility: Boolean,
-        hasFocus: Boolean,
-        unicodeVisibility: Boolean,
-        switchVisibilityInShow: Boolean,
-        drawerSelectedItemInShow: String,
-        deleteNoteVisibility: Boolean,
-        restoreNoteVisibility: Boolean,
-        fragmentType: FragmentType
-    ){
-        binding.bottomAppBar.menu.apply {
-            findItem(R.id.bottom_bar_item_draft).isVisible = visibility
-            findItem(R.id.bottom_app_bar_item_preview_raw_change).isVisible = switchVisibility && !hasFocus
-            when(fragmentType){
-                is FragmentType.DraftFragment ->{
-                    when(drawerSelectedItemInShow){
-                        DrawerSelectedItemInShow.TRASH.name -> {
-                            findItem(R.id.bottom_app_bar_item_emoji_unicode_text).isVisible = false
-                            findItem(R.id.bottom_app_bar_item_export_note).isVisible = false
-                            findItem(R.id.bottom_app_bar_item_restore_note).isVisible = true
-                            findItem(R.id.bottom_app_bar_item_delete_note).isVisible = true
-                        }
-                        DrawerSelectedItemInShow.DRAFTS.name ->{
-                            findItem(R.id.bottom_app_bar_item_emoji_unicode_text).isVisible = true
-                            findItem(R.id.bottom_app_bar_item_export_note).isVisible = false
-                            findItem(R.id.bottom_app_bar_item_restore_note).isVisible = false
-                            findItem(R.id.bottom_app_bar_item_delete_note).isVisible = true
-                        }
-                        else -> {
-                            findItem(R.id.bottom_app_bar_item_emoji_unicode_text).isVisible = unicodeVisibility
-                            findItem(R.id.bottom_app_bar_item_export_note).isVisible = unicodeVisibility
-                            findItem(R.id.bottom_app_bar_item_restore_note).isVisible = restoreNoteVisibility
-                            findItem(R.id.bottom_app_bar_item_delete_note).isVisible = deleteNoteVisibility
-                        }
-                    }
-                }
-                else -> {
-                    findItem(R.id.bottom_app_bar_item_emoji_unicode_text).isVisible = unicodeVisibility
-                    findItem(R.id.bottom_app_bar_item_export_note).isVisible = unicodeVisibility
-                    findItem(R.id.bottom_app_bar_item_restore_note).isVisible = restoreNoteVisibility
-                    findItem(R.id.bottom_app_bar_item_delete_note).isVisible = deleteNoteVisibility
-                }
-            }
-            findItem(R.id.bottom_app_bar_item_preview_raw_change_in_show_fragment).isVisible = switchVisibilityInShow && drawerSelectedItemInShow != DrawerSelectedItemInShow.TRASH.name
+    private fun launchFloatingForNote(noteId: String) {
+        viewModel.flushPendingSave()
+        if (Settings.canDrawOverlays(this)) {
+            FloatingStickyService.startWithNote(this, noteId)
+            viewModel.showMessage("Floating sticky opened")
+        } else {
+            pendingFloatingNoteId = noteId
+            pendingFloatingQuick = false
+            openOverlayPermissionSettings()
         }
-        binding.addFloatingButton.isEnabled = visibility
     }
 
-    private fun getMainDrawerItems(databaseValues: DatabaseValues): List<DrawerItem> = listOf(
-        DrawerItem(
-            title = getString(R.string.all_notes),
-            count = databaseValues.allNotes.filter { note ->
-                !viewModel.dataBaseValues.value.allTrashNotes.contains(note.convertNoteTrashEntity())
-            }.size,
-            type = DrawerItemType.FilterNotes,
-            resID = R.drawable.inbox,
-            emojiUnicode = null
-        ),
-        DrawerItem(
-            title = getString(R.string.bookmarked_notes),
-            count = databaseValues.allBookmarkNotes.size,
-            type = DrawerItemType.FilterNotes,
-            resID = R.drawable.love,
-            emojiUnicode = null
-        ),
-        DrawerItem(
-            title = getString(R.string.draft_notes),
-            count = databaseValues.allDraftNotes.size,
-            type = DrawerItemType.FilterNotes,
-            resID = R.drawable.draft,
-            emojiUnicode = null
-        ),
-        DrawerItem(
-            title = getString(R.string.trash_notes),
-            count = databaseValues.allTrashNotes.size,
-            type = DrawerItemType.FilterNotes,
-            resID = R.drawable.trash,
-            emojiUnicode = null
+    private fun launchQuickFloating() {
+        if (Settings.canDrawOverlays(this)) {
+            FloatingStickyService.startQuickSticky(this)
+            viewModel.showMessage("Quick floating sticky opened")
+        } else {
+            pendingFloatingNoteId = null
+            pendingFloatingQuick = true
+            openOverlayPermissionSettings()
+        }
+    }
+
+    private fun openOverlayPermissionSettings() {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:$packageName")
         )
-    )
-    private fun getEmojiDrawerItems(notes: List<NoteEntity>): List<DrawerItem>{
-        val emojiItems = notes.filter { note ->
-            !viewModel.dataBaseValues.value.allTrashNotes.contains(note.convertNoteTrashEntity())
-        }.groupingBy {
-            it.emojiUnicode
-        }.eachCount()
-        val emojiDrawerList: MutableList<DrawerItem> = mutableListOf()
-        emojiItems.forEach { (unicode, count) ->
-            emojiDrawerList.add(
-                DrawerItem(
-                    title = unicode.toString(),
-                    count= count,
-                    type = DrawerItemType.CategoryEmoji,
-                    resID = null,
-                    emojiUnicode = unicode
-                )
-            )
-        }
-        Timber.d("current all notes in main activity: \nemoji drawer list: $emojiDrawerList\nemoji drawer list size: ${emojiDrawerList.size}")
-        return emojiDrawerList.toList()
+        overlayPermissionLauncher.launch(intent)
     }
 
-    private fun getNavigationDrawerItem(): List<DrawerItem> = listOf(
-        DrawerItem(
-            title = getString(R.string.read_md),
-            count = 0,
-            type = DrawerItemType.Navigation,
-            resID = R.drawable.edit,
-            emojiUnicode = null
-        ),
-        DrawerItem(
-            title = getString(R.string.read_json),
-            count = 0,
-            type = DrawerItemType.Navigation,
-            resID = R.drawable.json_file,
-            emojiUnicode = null
-        ),
-        DrawerItem(
-            title = getString(R.string.main_menu_setting),
-            count = 0,
-            type = DrawerItemType.Navigation,
-            resID = R.drawable.settings,
-            emojiUnicode = null
-        )
-    )
-
-    @RequiresApi(Build.VERSION_CODES.O)
-    private fun changeIconColorByTheme(){
-        binding.bottomAppBar.menu.apply {
-            findItem(R.id.bottom_bar_item_draft).iconTintList = ColorStateList.valueOf(getColor(R.color.text_color_main))
-            findItem(R.id.bottom_app_bar_item_preview_raw_change).iconTintList = ColorStateList.valueOf(getColor(R.color.text_color_main))
-            findItem(R.id.bottom_app_bar_item_emoji_unicode_text).iconTintList = ColorStateList.valueOf(getColor(R.color.text_color_main))
-            findItem(R.id.bottom_app_bar_item_export_note).iconTintList = ColorStateList.valueOf(getColor(R.color.text_color_main))
-            findItem(R.id.bottom_app_bar_item_restore_note).iconTintList = ColorStateList.valueOf(getColor(R.color.text_color_main))
-            findItem(R.id.bottom_app_bar_item_delete_note).iconTintList = ColorStateList.valueOf(getColor(R.color.text_color_main))
-            findItem(R.id.bottom_app_bar_item_preview_raw_change_in_show_fragment).iconTintList = ColorStateList.valueOf(getColor(R.color.text_color_main))
+    private fun requestPinStickyWidget() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = AppWidgetManager.getInstance(this)
+            val provider = ComponentName(this, SingleStickyWidgetReceiver::class.java)
+            if (mgr.isRequestPinAppWidgetSupported) {
+                mgr.requestPinAppWidget(provider, null, null)
+            } else {
+                viewModel.showMessage("Add the widget from your launcher")
+            }
+        } else {
+            viewModel.showMessage("Add the widget from your launcher")
         }
     }
 
+    private fun readUriText(uri: Uri): String {
+        return runCatching {
+            contentResolver.openInputStream(uri)?.use { stream ->
+                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                    reader.readText()
+                }
+            }.orEmpty()
+        }.getOrDefault("")
+    }
+
+    private fun writeUriText(uri: Uri, content: String): Boolean {
+        return runCatching {
+            contentResolver.openOutputStream(uri)?.use { stream ->
+                stream.write(content.toByteArray(Charsets.UTF_8))
+                stream.flush()
+            } ?: return false
+            true
+        }.getOrDefault(false)
+    }
+
+    companion object {
+        const val EXTRA_OPEN_NOTE_ID = "extra_open_note_id"
+        const val EXTRA_CREATE_NEW_NOTE = "extra_create_new_note"
+        const val EXTRA_CREATE_QUICK_STICKY = "extra_create_quick_sticky"
+        const val EXTRA_LAUNCH_FLOATING_NOTE_ID = "extra_launch_floating_note_id"
+        const val EXTRA_LAUNCH_FLOATING_QUICK = "extra_launch_floating_quick"
+    }
 }

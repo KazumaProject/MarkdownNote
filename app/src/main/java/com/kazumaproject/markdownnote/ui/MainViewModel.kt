@@ -1,0 +1,494 @@
+package com.kazumaproject.markdownnote.ui
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.google.gson.Gson
+import com.kazumaproject.markdownnote.database.v2.UnifiedNoteEntity
+import com.kazumaproject.markdownnote.model.AppThemeMode
+import com.kazumaproject.markdownnote.model.EditorMode
+import com.kazumaproject.markdownnote.model.HomeFilter
+import com.kazumaproject.markdownnote.model.HomeLayoutMode
+import com.kazumaproject.markdownnote.model.NoteStatus
+import com.kazumaproject.markdownnote.model.StickyColor
+import com.kazumaproject.markdownnote.other.MarkdownUtils
+import com.kazumaproject.markdownnote.other.NoteBackupCodec
+import com.kazumaproject.markdownnote.preferences.AppPreferencesRepository
+import com.kazumaproject.markdownnote.repositories.NoteRepository
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+data class SnackbarEvent(
+    val id: Long = System.currentTimeMillis(),
+    val message: String,
+    val undoNoteId: String? = null,
+    val previousStatus: NoteStatus? = null
+)
+
+data class EmojiCount(
+    val unicode: Int,
+    val count: Int
+)
+
+enum class AppScreen {
+    HOME,
+    EDITOR,
+    SETTINGS
+}
+
+data class MainUiState(
+    val notes: List<UnifiedNoteEntity> = emptyList(),
+    val filteredNotes: List<UnifiedNoteEntity> = emptyList(),
+    val emojiCounts: List<EmojiCount> = emptyList(),
+    val activeCount: Int = 0,
+    val draftCount: Int = 0,
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val homeLayoutMode: HomeLayoutMode = HomeLayoutMode.LIST,
+    val homeFilter: HomeFilter = HomeFilter.All,
+    val searchQuery: String = "",
+    val currentScreen: AppScreen = AppScreen.HOME,
+    val activeNoteId: String? = null,
+    val activeNoteDraftBody: String = "",
+    val editorMode: EditorMode = EditorMode.EDIT,
+    val saveStatusText: String = "Saved",
+    val snackbarEvent: SnackbarEvent? = null,
+    val isReady: Boolean = false
+) {
+    val activeNote: UnifiedNoteEntity?
+        get() = activeNoteId?.let { id -> notes.firstOrNull { it.id == id } }
+}
+
+private data class NavAndEditorState(
+    val currentScreen: AppScreen = AppScreen.HOME,
+    val activeNoteId: String? = null,
+    val activeNoteDraftBody: String = "",
+    val isDirty: Boolean = false,
+    val editorMode: EditorMode = EditorMode.EDIT,
+    val saveStatusText: String = "Saved"
+)
+
+private data class FilterState(
+    val filter: HomeFilter = HomeFilter.All,
+    val searchQuery: String = ""
+)
+
+object NoteEditorStateReducer {
+    fun filterNotes(
+        notes: List<UnifiedNoteEntity>,
+        filter: HomeFilter,
+        query: String
+    ): List<UnifiedNoteEntity> {
+        val trimmed = query.trim().lowercase()
+        return notes.filter { note ->
+            val statusMatches = when (filter) {
+                HomeFilter.All -> note.noteStatus == NoteStatus.ACTIVE
+                HomeFilter.Bookmarked -> note.noteStatus != NoteStatus.TRASH && note.isBookmarked
+                HomeFilter.Pinned -> note.noteStatus != NoteStatus.TRASH && note.isPinned
+                HomeFilter.Drafts -> note.noteStatus == NoteStatus.DRAFT
+                HomeFilter.Trash -> note.noteStatus == NoteStatus.TRASH
+                is HomeFilter.EmojiCategory -> note.noteStatus != NoteStatus.TRASH && note.emojiUnicode == filter.unicode
+            }
+            if (!statusMatches) return@filter false
+            if (trimmed.isEmpty()) return@filter true
+            val emojiStr = MarkdownUtils.safeEmojiString(note.emojiUnicode)
+            note.body.lowercase().contains(trimmed) || emojiStr.contains(trimmed)
+        }
+    }
+
+    fun countActiveNotes(notes: List<UnifiedNoteEntity>): Int =
+        notes.count { it.noteStatus == NoteStatus.ACTIVE }
+
+    fun countDraftNotes(notes: List<UnifiedNoteEntity>): Int =
+        notes.count { it.noteStatus == NoteStatus.DRAFT }
+
+    /**
+     * When the editor has no unsaved local edits (`isDirty == false`), adopt the latest
+     * database body so live edits from Floating Sticky Notes or Widgets appear immediately.
+     */
+    fun resolveEffectiveDraftBody(
+        isDirty: Boolean,
+        localDraftBody: String,
+        latestDbBody: String?
+    ): String = if (!isDirty && latestDbBody != null) latestDbBody else localDraftBody
+
+    /**
+     * Toggles the N-th task checkbox on the latest effective body so unsaved typing is preserved
+     * and never overwritten by a stale debounce timer.
+     */
+    fun applyTaskToggle(
+        isDirty: Boolean,
+        localDraftBody: String,
+        latestDbBody: String?,
+        occurrenceIndex: Int
+    ): String {
+        val base = resolveEffectiveDraftBody(isDirty, localDraftBody, latestDbBody)
+        return MarkdownUtils.toggleTaskAtOccurrence(base, occurrenceIndex)
+    }
+}
+
+@HiltViewModel
+class MainViewModel @Inject constructor(
+    private val noteRepository: NoteRepository,
+    private val preferencesRepository: AppPreferencesRepository,
+    private val gson: Gson
+) : ViewModel() {
+
+    private val filterState = MutableStateFlow(FilterState())
+    private val navEditorState = MutableStateFlow(NavAndEditorState())
+    private val snackbarState = MutableStateFlow<SnackbarEvent?>(null)
+    private val readyState = MutableStateFlow(false)
+
+    private var saveJob: Job? = null
+    private var createdEmptyNoteId: String? = null
+
+    val uiState: StateFlow<MainUiState> = combine(
+        noteRepository.observeAllNotes(),
+        preferencesRepository.themeMode,
+        preferencesRepository.homeLayoutMode,
+        filterState,
+        combine(navEditorState, snackbarState, readyState) { nav, snack, ready -> Triple(nav, snack, ready) }
+    ) { notes, theme, layout, filter, (nav, snack, ready) ->
+        val filtered = NoteEditorStateReducer.filterNotes(notes, filter.filter, filter.searchQuery)
+        val nonTrash = notes.filter { it.noteStatus != NoteStatus.TRASH }
+        val emojiCounts = nonTrash
+            .groupingBy { it.emojiUnicode }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .map { EmojiCount(it.key, it.value) }
+        val activeNote = nav.activeNoteId?.let { id -> notes.firstOrNull { it.id == id } }
+        val effectiveDraftBody = NoteEditorStateReducer.resolveEffectiveDraftBody(
+            isDirty = nav.isDirty,
+            localDraftBody = nav.activeNoteDraftBody,
+            latestDbBody = activeNote?.body
+        )
+
+        MainUiState(
+            notes = notes,
+            filteredNotes = filtered,
+            emojiCounts = emojiCounts,
+            activeCount = NoteEditorStateReducer.countActiveNotes(notes),
+            draftCount = NoteEditorStateReducer.countDraftNotes(notes),
+            themeMode = theme,
+            homeLayoutMode = layout,
+            homeFilter = filter.filter,
+            searchQuery = filter.searchQuery,
+            currentScreen = nav.currentScreen,
+            activeNoteId = nav.activeNoteId,
+            activeNoteDraftBody = effectiveDraftBody,
+            editorMode = nav.editorMode,
+            saveStatusText = nav.saveStatusText,
+            snackbarEvent = snack,
+            isReady = ready
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = MainUiState()
+    )
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            noteRepository.ensureLegacyMigrated()
+            readyState.value = true
+        }
+    }
+
+    fun setFilter(filter: HomeFilter) {
+        filterState.value = filterState.value.copy(filter = filter)
+    }
+
+    fun setSearchQuery(query: String) {
+        filterState.value = filterState.value.copy(searchQuery = query)
+    }
+
+    fun toggleHomeLayout() {
+        val next = uiState.value.homeLayoutMode.toggle()
+        viewModelScope.launch { preferencesRepository.setHomeLayoutMode(next) }
+    }
+
+    fun setThemeMode(mode: AppThemeMode) {
+        viewModelScope.launch { preferencesRepository.setThemeMode(mode) }
+    }
+
+    fun cycleThemeMode() {
+        setThemeMode(uiState.value.themeMode.next())
+    }
+
+    fun openSettings() {
+        flushPendingSave()
+        navEditorState.value = navEditorState.value.copy(currentScreen = AppScreen.SETTINGS)
+    }
+
+    fun navigateHome() {
+        flushPendingSaveAndDiscardEmpty()
+        navEditorState.value = navEditorState.value.copy(
+            currentScreen = AppScreen.HOME,
+            activeNoteId = null,
+            isDirty = false
+        )
+    }
+
+    fun openNote(noteId: String, initialMode: EditorMode = EditorMode.PREVIEW) {
+        viewModelScope.launch {
+            val note = noteRepository.getNoteById(noteId) ?: return@launch
+            createdEmptyNoteId = null
+            navEditorState.value = NavAndEditorState(
+                currentScreen = AppScreen.EDITOR,
+                activeNoteId = note.id,
+                activeNoteDraftBody = note.body,
+                isDirty = false,
+                editorMode = initialMode,
+                saveStatusText = "Saved"
+            )
+        }
+    }
+
+    fun createAndOpenNote(
+        isQuickSticky: Boolean = false,
+        initialBody: String? = null
+    ) {
+        viewModelScope.launch {
+            val palette = listOf(
+                StickyColor.CREAM,
+                StickyColor.MINT,
+                StickyColor.SKY,
+                StickyColor.LAVENDER,
+                StickyColor.CORAL
+            )
+            val color = if (isQuickSticky) {
+                palette[uiState.value.notes.size % palette.size]
+            } else {
+                StickyColor.NONE
+            }
+            val emoji = if (isQuickSticky) 0x1F4CC else 0x1F4A1 // 📌 or 💡
+            val body = initialBody ?: if (isQuickSticky) "# Quick sticky\n- [ ] " else ""
+            val note = noteRepository.createNote(
+                body = body,
+                emojiUnicode = emoji,
+                stickyColor = color,
+                isPinned = isQuickSticky,
+                status = NoteStatus.ACTIVE
+            )
+            createdEmptyNoteId = if (initialBody == null && !isQuickSticky) note.id else null
+            navEditorState.value = NavAndEditorState(
+                currentScreen = AppScreen.EDITOR,
+                activeNoteId = note.id,
+                activeNoteDraftBody = note.body,
+                isDirty = false,
+                editorMode = EditorMode.EDIT,
+                saveStatusText = "Saved"
+            )
+        }
+    }
+
+    fun setEditorMode(mode: EditorMode) {
+        navEditorState.value = navEditorState.value.copy(editorMode = mode)
+    }
+
+    fun onEditorBodyChanged(newBody: String) {
+        val id = navEditorState.value.activeNoteId ?: return
+        navEditorState.value = navEditorState.value.copy(
+            activeNoteDraftBody = newBody,
+            isDirty = true,
+            saveStatusText = "Saving…"
+        )
+        if (newBody.isNotBlank() && createdEmptyNoteId == id) {
+            createdEmptyNoteId = null
+        }
+        saveJob?.cancel()
+        saveJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(320L)
+            noteRepository.updateBody(id, newBody)
+            val latest = navEditorState.value
+            if (latest.activeNoteId == id && latest.activeNoteDraftBody == newBody) {
+                navEditorState.value = latest.copy(isDirty = false, saveStatusText = "Saved")
+            }
+        }
+    }
+
+    fun flushPendingSave() {
+        val current = navEditorState.value
+        val id = current.activeNoteId ?: return
+        if (!current.isDirty) return
+        val draftBody = current.activeNoteDraftBody
+        saveJob?.cancel()
+        saveJob = null
+        navEditorState.value = current.copy(isDirty = false, saveStatusText = "Saved")
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = noteRepository.getNoteById(id) ?: return@launch
+            if (existing.body != draftBody) {
+                noteRepository.updateBody(id, draftBody)
+            }
+        }
+    }
+
+    private fun flushPendingSaveAndDiscardEmpty() {
+        val current = navEditorState.value
+        val id = current.activeNoteId ?: return
+        val draftBody = current.activeNoteDraftBody
+        val wasDirty = current.isDirty
+        saveJob?.cancel()
+        saveJob = null
+        val shouldDeleteEmpty = createdEmptyNoteId == id && draftBody.isBlank()
+        createdEmptyNoteId = null
+        viewModelScope.launch(Dispatchers.IO) {
+            if (shouldDeleteEmpty) {
+                noteRepository.deleteNotePermanently(id)
+            } else if (wasDirty) {
+                val existing = noteRepository.getNoteById(id)
+                if (existing != null && existing.body != draftBody) {
+                    noteRepository.updateBody(id, draftBody)
+                }
+            }
+        }
+    }
+
+    fun updateNoteEmoji(noteId: String, unicode: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            noteRepository.updateEmoji(noteId, unicode)
+        }
+    }
+
+    fun updateNoteStickyColor(noteId: String, color: StickyColor) {
+        viewModelScope.launch(Dispatchers.IO) {
+            noteRepository.updateStickyColor(noteId, color)
+        }
+    }
+
+    fun togglePin(noteId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val note = noteRepository.getNoteById(noteId) ?: return@launch
+            noteRepository.updatePinned(noteId, !note.isPinned)
+        }
+    }
+
+    fun toggleBookmark(noteId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val note = noteRepository.getNoteById(noteId) ?: return@launch
+            noteRepository.updateBookmarked(noteId, !note.isBookmarked)
+        }
+    }
+
+    fun toggleTaskByOccurrence(noteId: String, occurrenceIndex: Int) {
+        val current = navEditorState.value
+        if (current.activeNoteId == noteId) {
+            // Cancel pending debounce so it can never revert the checkbox toggle
+            saveJob?.cancel()
+            saveJob = null
+            val latestDbBody = uiState.value.notes.firstOrNull { it.id == noteId }?.body
+            val updated = NoteEditorStateReducer.applyTaskToggle(
+                isDirty = current.isDirty,
+                localDraftBody = current.activeNoteDraftBody,
+                latestDbBody = latestDbBody,
+                occurrenceIndex = occurrenceIndex
+            )
+            navEditorState.value = current.copy(
+                activeNoteDraftBody = updated,
+                isDirty = false,
+                saveStatusText = "Saved"
+            )
+            viewModelScope.launch(Dispatchers.IO) {
+                noteRepository.updateBody(noteId, updated)
+            }
+        } else {
+            viewModelScope.launch(Dispatchers.IO) {
+                noteRepository.toggleTaskAtOccurrence(noteId, occurrenceIndex)
+            }
+        }
+    }
+
+    fun moveToTrash(noteId: String, fromEditor: Boolean = false) {
+        if (fromEditor) {
+            saveJob?.cancel()
+            saveJob = null
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val note = noteRepository.getNoteById(noteId) ?: return@launch
+            val prevStatus = note.noteStatus
+            noteRepository.updateStatus(noteId, NoteStatus.TRASH)
+            noteRepository.updateBookmarked(noteId, false)
+            if (fromEditor) {
+                navEditorState.value = navEditorState.value.copy(
+                    currentScreen = AppScreen.HOME,
+                    activeNoteId = null,
+                    isDirty = false
+                )
+            }
+            val title = MarkdownUtils.extractTitle(note.body, "Note")
+            snackbarState.value = SnackbarEvent(
+                message = "\"$title\" moved to Trash",
+                undoNoteId = noteId,
+                previousStatus = prevStatus
+            )
+        }
+    }
+
+    fun restoreNote(noteId: String, status: NoteStatus = NoteStatus.ACTIVE) {
+        viewModelScope.launch(Dispatchers.IO) {
+            noteRepository.updateStatus(noteId, status)
+            snackbarState.value = SnackbarEvent(message = "Note restored")
+        }
+    }
+
+    fun deletePermanently(noteId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            noteRepository.deleteNotePermanently(noteId)
+            snackbarState.value = SnackbarEvent(message = "Note permanently deleted")
+        }
+    }
+
+    fun undoSnackbar() {
+        val event = snackbarState.value ?: return
+        snackbarState.value = null
+        val id = event.undoNoteId ?: return
+        val prev = event.previousStatus ?: NoteStatus.ACTIVE
+        restoreNote(id, prev)
+    }
+
+    fun dismissSnackbar() {
+        snackbarState.value = null
+    }
+
+    fun importTextContent(content: String) {
+        if (content.isBlank()) {
+            snackbarState.value = SnackbarEvent(message = "Selected file is empty")
+            return
+        }
+        createAndOpenNote(isQuickSticky = false, initialBody = content)
+    }
+
+    fun importBackupJson(rawJson: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val decoded = NoteBackupCodec.decodeBackupJson(rawJson, gson)
+            if (decoded.isEmpty()) {
+                snackbarState.value = SnackbarEvent(message = "No valid notes found in JSON")
+                return@launch
+            }
+            noteRepository.upsertNotes(decoded)
+            snackbarState.value = SnackbarEvent(message = "Imported ${decoded.size} notes")
+        }
+    }
+
+    suspend fun buildBackupJson(): String {
+        val active = noteRepository.getAllNotesOnce().filter { it.noteStatus != NoteStatus.TRASH }
+        return NoteBackupCodec.encodeBackupJson(active, gson)
+    }
+
+    fun showMessage(message: String) {
+        snackbarState.value = SnackbarEvent(message = message)
+    }
+
+    override fun onCleared() {
+        saveJob?.cancel()
+        super.onCleared()
+    }
+}

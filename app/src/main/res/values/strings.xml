@@ -1,50 +1,56 @@
 <resources>
     <string name="app_name">Markdown Note</string>
-    <string name="add_button">add button</string>
+    <string name="add_button">Add note</string>
     <string name="main_menu_draft">Open navigation drawer</string>
     <string name="main_menu_tag">Edit tag</string>
-    <string name="main_menu_setting">Setting</string>
+    <string name="main_menu_setting">Settings</string>
 
-    <string name="query_hint">Search in notes…</string>
+    <string name="query_hint">Search notes…</string>
     <string name="markdown_hint">Write in Markdown…</string>
     <string name="back_button">Back</string>
     <string name="switch_markdown">Switch Markdown</string>
 
-    <string name="all_notes">All notes</string>
+    <string name="all_notes">All</string>
     <string name="bookmarked_notes">Liked</string>
+    <string name="pinned_notes">Pinned</string>
     <string name="draft_notes">Drafts</string>
     <string name="trash_notes">Trash</string>
 
+    <string name="section_pinned">Pinned</string>
+    <string name="section_recent">Recent notes</string>
+    <string name="new_note">New note</string>
+    <string name="quick_sticky">Quick sticky</string>
+    <string name="float_sticky">Float sticky note</string>
+    <string name="launch_floating_sticky">Launch floating sticky</string>
+    <string name="pin_to_widget">Pin to home widget</string>
+    <string name="toggle_layout">Toggle list or grid</string>
+    <string name="cycle_theme">Switch theme</string>
+
+    <string name="empty_notes_title">No notes here</string>
+    <string name="empty_notes_subtitle">Tap New note or Quick sticky to get started.</string>
+
+    <string name="widget_single_name">Sticky Note (2×2)</string>
+    <string name="widget_single_description">Pin an interactive Markdown sticky note to your home screen.</string>
+    <string name="widget_board_name">Sticky Board (4×2)</string>
+    <string name="widget_board_description">View pinned notes and create new notes or quick stickies.</string>
+
     <string name="emoji_string">Emoji</string>
     <string name="general_string">General</string>
-    <string name="read_md">Read text file</string>
+    <string name="read_md">Open text / .md file</string>
     <string name="read_json">Read JSON file</string>
     <string name="read_js">Read js</string>
 
-
-    <string name="switch_markdown_in_showfragment">Switch Markdown</string>
-    <string name="choose_emoji">Choose Emoji</string>
-    <string name="delete_note">Delete note</string>
+    <string name="delete_note">Move to trash</string>
     <string name="restore_note">Restore note</string>
     <string name="export_note">Export note</string>
-    <string name="deleted_message">was successfully deleted</string>
+    <string name="deleted_message">moved to trash</string>
     <string name="undo_message">Undo</string>
 
     <string name="save_note">Save note</string>
-    <string name="file_path_edit_text_preference_key" translatable="false">file_path_edit_preference</string>
-    <string name="backup_save_preference" translatable="false">backup_save_preference</string>
     <string name="change_emoji">Change Emoji</string>
-
     <string name="backup_string">Backup</string>
-    <string name="start_backup">Start back up</string>
-    <string name="load_backup">Load back up file</string>
-    <string name="list_prefrence_description">Select syntax used in edit text</string>
-    <!-- TODO: Remove or change this placeholder text -->
-    <string name="hello_blank_fragment">Hello blank fragment</string>
-
-    <string name="delete_note_in_trash_title">Delete note</string>
-    <string name="delete_note_message">Discard note from the list?</string>
-    <string name="delete_note_bookmarked_message">Discard bookmarked note from the list?</string>
-    <string name="delete_note_in_draft_message">Discard draft note from the list?</string>
-    <string name="delete_note_in_trash_message">Discard trash note from the list?</string>
+    <string name="start_backup">Save backup</string>
+    <string name="load_backup">Restore backup</string>
+    <string name="delete_note_in_trash_title">Delete permanently</string>
+    <string name="delete_note_in_trash_message">Permanently delete this note? This cannot be undone.</string>
 </resources>
