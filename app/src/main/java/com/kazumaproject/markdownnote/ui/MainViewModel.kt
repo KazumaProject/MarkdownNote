@@ -10,6 +10,10 @@ import com.kazumaproject.markdownnote.model.HomeFilter
 import com.kazumaproject.markdownnote.model.HomeLayoutMode
 import com.kazumaproject.markdownnote.model.NoteStatus
 import com.kazumaproject.markdownnote.model.StickyColor
+import com.kazumaproject.markdownnote.model.VerticalFontStyle
+import com.kazumaproject.markdownnote.model.VerticalPaperStyle
+import com.kazumaproject.markdownnote.model.VerticalTextSize
+import com.kazumaproject.markdownnote.model.WritingDirection
 import com.kazumaproject.markdownnote.other.MarkdownUtils
 import com.kazumaproject.markdownnote.other.NoteBackupCodec
 import com.kazumaproject.markdownnote.preferences.AppPreferencesRepository
@@ -52,8 +56,12 @@ data class MainUiState(
     val emojiCounts: List<EmojiCount> = emptyList(),
     val activeCount: Int = 0,
     val draftCount: Int = 0,
+    val verticalCount: Int = 0,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val homeLayoutMode: HomeLayoutMode = HomeLayoutMode.LIST,
+    val verticalFontStyle: VerticalFontStyle = VerticalFontStyle.MINCHO,
+    val verticalPaperStyle: VerticalPaperStyle = VerticalPaperStyle.WASHI,
+    val verticalTextSize: VerticalTextSize = VerticalTextSize.MEDIUM,
     val homeFilter: HomeFilter = HomeFilter.All,
     val searchQuery: String = "",
     val currentScreen: AppScreen = AppScreen.HOME,
@@ -67,6 +75,12 @@ data class MainUiState(
     val activeNote: UnifiedNoteEntity?
         get() = activeNoteId?.let { id -> notes.firstOrNull { it.id == id } }
 }
+
+private data class VerticalPreferencesState(
+    val fontStyle: VerticalFontStyle = VerticalFontStyle.MINCHO,
+    val paperStyle: VerticalPaperStyle = VerticalPaperStyle.WASHI,
+    val textSize: VerticalTextSize = VerticalTextSize.MEDIUM
+)
 
 private data class NavAndEditorState(
     val currentScreen: AppScreen = AppScreen.HOME,
@@ -94,6 +108,7 @@ object NoteEditorStateReducer {
                 HomeFilter.All -> note.noteStatus == NoteStatus.ACTIVE
                 HomeFilter.Bookmarked -> note.noteStatus != NoteStatus.TRASH && note.isBookmarked
                 HomeFilter.Pinned -> note.noteStatus != NoteStatus.TRASH && note.isPinned
+                HomeFilter.Vertical -> note.noteStatus != NoteStatus.TRASH && note.writingDirectionEnum == WritingDirection.VERTICAL
                 HomeFilter.Drafts -> note.noteStatus == NoteStatus.DRAFT
                 HomeFilter.Trash -> note.noteStatus == NoteStatus.TRASH
                 is HomeFilter.EmojiCategory -> note.noteStatus != NoteStatus.TRASH && note.emojiUnicode == filter.unicode
@@ -110,6 +125,9 @@ object NoteEditorStateReducer {
 
     fun countDraftNotes(notes: List<UnifiedNoteEntity>): Int =
         notes.count { it.noteStatus == NoteStatus.DRAFT }
+
+    fun countVerticalNotes(notes: List<UnifiedNoteEntity>): Int =
+        notes.count { it.noteStatus != NoteStatus.TRASH && it.writingDirectionEnum == WritingDirection.VERTICAL }
 
     /**
      * When the editor has no unsaved local edits (`isDirty == false`), adopt the latest
@@ -134,6 +152,16 @@ object NoteEditorStateReducer {
         val base = resolveEffectiveDraftBody(isDirty, localDraftBody, latestDbBody)
         return MarkdownUtils.toggleTaskAtOccurrence(base, occurrenceIndex)
     }
+
+    fun applyTaskToggleByLine(
+        isDirty: Boolean,
+        localDraftBody: String,
+        latestDbBody: String?,
+        lineIndex: Int
+    ): String {
+        val base = resolveEffectiveDraftBody(isDirty, localDraftBody, latestDbBody)
+        return MarkdownUtils.toggleTaskAtLine(base, lineIndex)
+    }
 }
 
 @HiltViewModel
@@ -151,13 +179,22 @@ class MainViewModel @Inject constructor(
     private var saveJob: Job? = null
     private var createdEmptyNoteId: String? = null
 
+    private val verticalPrefsFlow = combine(
+        preferencesRepository.verticalFontStyle,
+        preferencesRepository.verticalPaperStyle,
+        preferencesRepository.verticalTextSize
+    ) { font, paper, size ->
+        VerticalPreferencesState(font, paper, size)
+    }
+
     val uiState: StateFlow<MainUiState> = combine(
         noteRepository.observeAllNotes(),
-        preferencesRepository.themeMode,
-        preferencesRepository.homeLayoutMode,
+        combine(preferencesRepository.themeMode, preferencesRepository.homeLayoutMode, verticalPrefsFlow) { t, l, v ->
+            Triple(t, l, v)
+        },
         filterState,
         combine(navEditorState, snackbarState, readyState) { nav, snack, ready -> Triple(nav, snack, ready) }
-    ) { notes, theme, layout, filter, (nav, snack, ready) ->
+    ) { notes, (theme, layout, vPrefs), filter, (nav, snack, ready) ->
         val filtered = NoteEditorStateReducer.filterNotes(notes, filter.filter, filter.searchQuery)
         val nonTrash = notes.filter { it.noteStatus != NoteStatus.TRASH }
         val emojiCounts = nonTrash
@@ -179,8 +216,12 @@ class MainViewModel @Inject constructor(
             emojiCounts = emojiCounts,
             activeCount = NoteEditorStateReducer.countActiveNotes(notes),
             draftCount = NoteEditorStateReducer.countDraftNotes(notes),
+            verticalCount = NoteEditorStateReducer.countVerticalNotes(notes),
             themeMode = theme,
             homeLayoutMode = layout,
+            verticalFontStyle = vPrefs.fontStyle,
+            verticalPaperStyle = vPrefs.paperStyle,
+            verticalTextSize = vPrefs.textSize,
             homeFilter = filter.filter,
             searchQuery = filter.searchQuery,
             currentScreen = nav.currentScreen,
@@ -268,6 +309,7 @@ class MainViewModel @Inject constructor(
     ) {
         flushPendingSave()
         viewModelScope.launch {
+            val isVerticalDefault = !isQuickSticky && initialBody == null && filterState.value.filter == HomeFilter.Vertical
             val palette = listOf(
                 StickyColor.CREAM,
                 StickyColor.MINT,
@@ -280,14 +322,20 @@ class MainViewModel @Inject constructor(
             } else {
                 StickyColor.NONE
             }
-            val emoji = if (isQuickSticky) 0x1F4CC else 0x1F4A1 // 📌 or 💡
+            val emoji = when {
+                isQuickSticky -> 0x1F4CC // 📌
+                isVerticalDefault -> 0x1F342 // 🍂
+                else -> 0x1F4A1 // 💡
+            }
             val body = initialBody ?: if (isQuickSticky) "# Quick sticky\n- [ ] " else ""
+            val direction = if (isVerticalDefault) WritingDirection.VERTICAL else WritingDirection.HORIZONTAL
             val note = noteRepository.createNote(
                 body = body,
                 emojiUnicode = emoji,
                 stickyColor = color,
                 isPinned = isQuickSticky,
-                status = NoteStatus.ACTIVE
+                status = NoteStatus.ACTIVE,
+                writingDirection = direction
             )
             createdEmptyNoteId = if (initialBody == null && !isQuickSticky) note.id else null
             navEditorState.value = NavAndEditorState(
@@ -295,7 +343,7 @@ class MainViewModel @Inject constructor(
                 activeNoteId = note.id,
                 activeNoteDraftBody = note.body,
                 isDirty = false,
-                editorMode = EditorMode.EDIT,
+                editorMode = if (isVerticalDefault) EditorMode.SPLIT else EditorMode.EDIT,
                 saveStatusText = "Saved"
             )
         }
@@ -387,16 +435,55 @@ class MainViewModel @Inject constructor(
         }
     }
 
+    fun toggleWritingDirection(noteId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            noteRepository.toggleWritingDirection(noteId)
+        }
+    }
+
+    fun setVerticalFontStyle(style: VerticalFontStyle) {
+        viewModelScope.launch { preferencesRepository.setVerticalFontStyle(style) }
+    }
+
+    fun setVerticalPaperStyle(style: VerticalPaperStyle) {
+        viewModelScope.launch { preferencesRepository.setVerticalPaperStyle(style) }
+    }
+
+    fun setVerticalTextSize(size: VerticalTextSize) {
+        viewModelScope.launch { preferencesRepository.setVerticalTextSize(size) }
+    }
+
+    fun toggleTaskByLine(noteId: String, lineIndex: Int) {
+        val current = navEditorState.value
+        if (current.activeNoteId == noteId) {
+            val latestDbBody = uiState.value.notes.firstOrNull { it.id == noteId }?.body
+            val base = NoteEditorStateReducer.resolveEffectiveDraftBody(
+                isDirty = current.isDirty,
+                localDraftBody = current.activeNoteDraftBody,
+                latestDbBody = latestDbBody
+            )
+            val updated = MarkdownUtils.toggleTaskAtLine(base, lineIndex)
+            if (updated == base) return
+            onEditorBodyChanged(updated)
+            flushPendingSave()
+        } else {
+            viewModelScope.launch(Dispatchers.IO) {
+                noteRepository.toggleTaskAtLine(noteId, lineIndex)
+            }
+        }
+    }
+
     fun toggleTaskByOccurrence(noteId: String, occurrenceIndex: Int) {
         val current = navEditorState.value
         if (current.activeNoteId == noteId) {
             val latestDbBody = uiState.value.notes.firstOrNull { it.id == noteId }?.body
-            val updated = NoteEditorStateReducer.applyTaskToggle(
+            val base = NoteEditorStateReducer.resolveEffectiveDraftBody(
                 isDirty = current.isDirty,
                 localDraftBody = current.activeNoteDraftBody,
-                latestDbBody = latestDbBody,
-                occurrenceIndex = occurrenceIndex
+                latestDbBody = latestDbBody
             )
+            val updated = MarkdownUtils.toggleTaskAtOccurrence(base, occurrenceIndex)
+            if (updated == base) return
             onEditorBodyChanged(updated)
             flushPendingSave()
         } else {

@@ -4,6 +4,7 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 import com.kazumaproject.markdownnote.model.NoteStatus
 import com.kazumaproject.markdownnote.model.StickyColor
+import com.kazumaproject.markdownnote.model.WritingDirection
 import java.util.UUID
 
 @Entity(tableName = "notes")
@@ -16,6 +17,7 @@ data class UnifiedNoteEntity(
     val isBookmarked: Boolean = false,
     val isPinned: Boolean = false,
     val stickyColor: String = StickyColor.NONE.id,
+    val writingDirection: String = WritingDirection.HORIZONTAL.id,
     val createdAt: Long,
     val updatedAt: Long
 ) {
@@ -24,4 +26,7 @@ data class UnifiedNoteEntity(
 
     val stickyColorEnum: StickyColor
         get() = StickyColor.fromId(stickyColor)
+
+    val writingDirectionEnum: WritingDirection
+        get() = WritingDirection.fromId(writingDirection)
 }

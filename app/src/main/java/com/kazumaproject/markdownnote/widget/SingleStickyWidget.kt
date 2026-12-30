@@ -5,10 +5,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
+import androidx.glance.Image
+import androidx.glance.ImageProvider
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
@@ -39,6 +43,7 @@ import com.kazumaproject.markdownnote.MainActivity
 import com.kazumaproject.markdownnote.R
 import com.kazumaproject.markdownnote.model.NoteStatus
 import com.kazumaproject.markdownnote.model.StickyColor
+import com.kazumaproject.markdownnote.model.WritingDirection
 import com.kazumaproject.markdownnote.other.MarkdownUtils
 import com.kazumaproject.markdownnote.preferences.AppPreferencesRepository
 import com.kazumaproject.markdownnote.ui.theme.stickyPaletteFor
@@ -155,8 +160,26 @@ class SingleStickyWidget : GlanceAppWidget() {
 
                     Spacer(GlanceModifier.height(6.dp))
 
-                    // Body blocks
-                    Column(
+                    // Body blocks (native vertical bitmap for VERTICAL notes, interactive Glance rows for HORIZONTAL)
+                    val isVertical = note.writingDirectionEnum == WritingDirection.VERTICAL
+                    if (isVertical) {
+                        val verticalBitmap = remember(note.body, tokens.content, tokens.subContent, tokens.accent) {
+                            VerticalStickyBitmapRenderer.render(
+                                body = note.body,
+                                textColor = tokens.content.toArgb(),
+                                subColor = tokens.subContent.toArgb(),
+                                accentColor = tokens.accent.toArgb()
+                            )
+                        }
+                        Image(
+                            provider = ImageProvider(verticalBitmap),
+                            contentDescription = title,
+                            modifier = GlanceModifier
+                                .fillMaxWidth()
+                                .defaultWeight()
+                                .clickable(actionStartActivity(editIntent))
+                        )
+                    } else Column(
                         modifier = GlanceModifier
                             .fillMaxWidth()
                             .defaultWeight()

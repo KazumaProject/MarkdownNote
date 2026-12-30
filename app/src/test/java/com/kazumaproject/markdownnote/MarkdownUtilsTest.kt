@@ -153,4 +153,21 @@ class MarkdownUtilsTest {
         assertEquals("\uD83D\uDCA1", MarkdownUtils.safeEmojiString(0x999999))
         assertEquals("\uD83D\uDE80", MarkdownUtils.safeEmojiString(0x1F680))
     }
+
+    @Test
+    fun stripsRubyAndCountsJapaneseCharactersForGenko() {
+        val md = "# 冬の｜散歩道《さんぽみち》\n\n朝の｜空気《くうき》を吸う。"
+        assertEquals("冬の散歩道", MarkdownUtils.extractTitle(md))
+        assertEquals(13, MarkdownUtils.countJapaneseChars(md))
+        assertEquals(0.5, MarkdownUtils.genkoSheetCount(200), 0.001)
+    }
+
+    @Test
+    fun appliesVerticalJapaneseFormatActions() {
+        val kagi = MarkdownUtils.applyMarkdownFormat("言葉", 0, 2, MarkdownFormatAction.KAGI)
+        assertEquals("「言葉」", kagi.text)
+
+        val ruby = MarkdownUtils.applyMarkdownFormat("漢字", 0, 2, MarkdownFormatAction.RUBY)
+        assertEquals("｜漢字《かんじ》", ruby.text)
+    }
 }

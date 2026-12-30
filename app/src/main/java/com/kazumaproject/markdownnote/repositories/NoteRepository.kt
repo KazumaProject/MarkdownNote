@@ -6,6 +6,7 @@ import com.kazumaproject.markdownnote.database.v2.UnifiedNoteDao
 import com.kazumaproject.markdownnote.database.v2.UnifiedNoteEntity
 import com.kazumaproject.markdownnote.model.NoteStatus
 import com.kazumaproject.markdownnote.model.StickyColor
+import com.kazumaproject.markdownnote.model.WritingDirection
 import com.kazumaproject.markdownnote.other.MarkdownUtils
 import com.kazumaproject.markdownnote.widget.WidgetUpdater
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -37,7 +38,8 @@ class NoteRepository @Inject constructor(
         emojiUnicode: Int = MarkdownUtils.DEFAULT_EMOJI_CODEPOINT,
         stickyColor: StickyColor = StickyColor.NONE,
         isPinned: Boolean = stickyColor != StickyColor.NONE,
-        status: NoteStatus = NoteStatus.ACTIVE
+        status: NoteStatus = NoteStatus.ACTIVE,
+        writingDirection: WritingDirection = WritingDirection.HORIZONTAL
     ): UnifiedNoteEntity {
         val now = System.currentTimeMillis()
         val note = UnifiedNoteEntity(
@@ -48,6 +50,7 @@ class NoteRepository @Inject constructor(
             isBookmarked = false,
             isPinned = isPinned,
             stickyColor = stickyColor.id,
+            writingDirection = writingDirection.id,
             createdAt = now,
             updatedAt = now
         )
@@ -130,6 +133,19 @@ class NoteRepository @Inject constructor(
         val next = current.stickyColorEnum.nextStickyTint()
         unifiedNoteDao.updateStickyColor(id, next.id, System.currentTimeMillis())
         notifyWidgets()
+    }
+
+    suspend fun updateWritingDirection(id: String, direction: WritingDirection) {
+        unifiedNoteDao.updateWritingDirection(id, direction.id, System.currentTimeMillis())
+        notifyWidgets()
+    }
+
+    suspend fun toggleWritingDirection(id: String): WritingDirection? {
+        val current = unifiedNoteDao.getNoteById(id) ?: return null
+        val next = current.writingDirectionEnum.toggle()
+        unifiedNoteDao.updateWritingDirection(id, next.id, System.currentTimeMillis())
+        notifyWidgets()
+        return next
     }
 
     private fun notifyWidgets() {

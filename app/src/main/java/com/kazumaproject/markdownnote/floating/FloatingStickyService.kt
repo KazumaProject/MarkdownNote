@@ -29,6 +29,7 @@ import com.kazumaproject.markdownnote.database.v2.UnifiedNoteEntity
 import com.kazumaproject.markdownnote.model.AppThemeMode
 import com.kazumaproject.markdownnote.model.FloatingWindowConfig
 import com.kazumaproject.markdownnote.model.StickyColor
+import com.kazumaproject.markdownnote.model.WritingDirection
 import com.kazumaproject.markdownnote.preferences.AppPreferencesRepository
 import com.kazumaproject.markdownnote.repositories.NoteRepository
 import com.kazumaproject.markdownnote.ui.theme.MarkdownNoteTheme
@@ -166,9 +167,35 @@ class FloatingStickyService : LifecycleService() {
 
     private fun showNoteWindow(noteId: String, initialNote: UnifiedNoteEntity) {
         val nextIdx = manager.windowCount
-        val existingConfig = manager.getConfig(noteId)
         val density = resources.displayMetrics.density
-        manager.openOrFocus(noteId) {
+        val isVertical = initialNote.writingDirectionEnum == WritingDirection.VERTICAL
+        val desiredConfig = if (isVertical) {
+            // Slim Tanzaku vertical sticky docked neatly on the right edge from frame 0
+            val wDp = 200
+            val hDp = 420
+            val rightX = (resources.displayMetrics.widthPixels - ((wDp + 12) * density).roundToInt())
+                .coerceAtLeast(16)
+            val startY = (96 * density).roundToInt() + (nextIdx % 3) * (48 * density).roundToInt()
+            val maxY = (resources.displayMetrics.heightPixels - (hDp * density).roundToInt()).coerceAtLeast(80)
+            FloatingWindowConfig(
+                noteId = noteId,
+                x = rightX,
+                y = startY.coerceAtMost(maxY),
+                widthDp = wDp,
+                heightDp = hDp
+            )
+        } else {
+            val startX = (16 * density).roundToInt() + (nextIdx % 2) * (110 * density).roundToInt()
+            val startY = (76 * density).roundToInt() + (nextIdx % 3) * (250 * density).roundToInt()
+            FloatingWindowConfig(
+                noteId = noteId,
+                x = startX.coerceAtMost((resources.displayMetrics.widthPixels - (220 * density).roundToInt()).coerceAtLeast(16)),
+                y = startY.coerceAtMost((resources.displayMetrics.heightPixels - (260 * density).roundToInt()).coerceAtLeast(120)),
+                widthDp = 248,
+                heightDp = 236
+            )
+        }
+        manager.openOrFocus(noteId, initialConfig = desiredConfig) {
             entries[noteId]?.noteState?.value = initialNote
             lifecycleScope.launch {
                 noteRepository.observeNoteById(noteId).collect { latest ->
@@ -178,16 +205,6 @@ class FloatingStickyService : LifecycleService() {
                         entries[noteId]?.noteState?.value = latest
                     }
                 }
-            }
-        }
-        if (existingConfig == null) {
-            val startX = (16 * density).roundToInt() + (nextIdx % 2) * (110 * density).roundToInt()
-            val startY = (76 * density).roundToInt() + (nextIdx % 3) * (250 * density).roundToInt()
-            manager.updateConfig(noteId) { cfg ->
-                cfg.copy(
-                    x = startX.coerceAtMost((resources.displayMetrics.widthPixels - (220 * density).roundToInt()).coerceAtLeast(16)),
-                    y = startY.coerceAtMost((resources.displayMetrics.heightPixels - (260 * density).roundToInt()).coerceAtLeast(120))
-                )
             }
         }
         entries[noteId]?.noteState?.value = initialNote
@@ -242,8 +259,8 @@ class FloatingStickyService : LifecycleService() {
                                     val dwDp = (dw / density).roundToInt()
                                     val dhDp = (dh / density).roundToInt()
                                     c.copy(
-                                        widthDp = (c.widthDp + dwDp).coerceIn(190, 380),
-                                        heightDp = (c.heightDp + dhDp).coerceIn(150, 520)
+                                        widthDp = (c.widthDp + dwDp).coerceIn(148, 380),
+                                        heightDp = (c.heightDp + dhDp).coerceIn(150, 560)
                                     )
                                 }
                             },
@@ -255,6 +272,30 @@ class FloatingStickyService : LifecycleService() {
                             onCycleColor = {
                                 lifecycleScope.launch(Dispatchers.IO) {
                                     noteRepository.cycleStickyColor(config.noteId)
+                                }
+                            },
+                            onToggleDirection = {
+                                lifecycleScope.launch(Dispatchers.IO) {
+                                    val next = noteRepository.toggleWritingDirection(config.noteId) ?: return@launch
+                                    launch(Dispatchers.Main) {
+                                        manager.updateConfig(config.noteId) { c ->
+                                            if (next == WritingDirection.VERTICAL) {
+                                                val wDp = 200
+                                                val hDp = 420
+                                                val rightX = (resources.displayMetrics.widthPixels - ((wDp + 12) * density).roundToInt())
+                                                    .coerceAtLeast(16)
+                                                val maxY = (resources.displayMetrics.heightPixels - (hDp * density).roundToInt())
+                                                    .coerceAtLeast(80)
+                                                c.copy(widthDp = wDp, heightDp = hDp, x = rightX, y = c.y.coerceAtMost(maxY))
+                                            } else {
+                                                val wDp = 248
+                                                val hDp = 236
+                                                val maxY = (resources.displayMetrics.heightPixels - (hDp * density).roundToInt())
+                                                    .coerceAtLeast(80)
+                                                c.copy(widthDp = wDp, heightDp = hDp, x = 24, y = c.y.coerceAtMost(maxY))
+                                            }
+                                        }
+                                    }
                                 }
                             },
                             onToggleEditMode = {

@@ -80,13 +80,20 @@ import com.kazumaproject.markdownnote.database.v2.UnifiedNoteEntity
 import com.kazumaproject.markdownnote.di.MarkwonProvider
 import com.kazumaproject.markdownnote.model.EditorMode
 import com.kazumaproject.markdownnote.model.StickyColor
+import com.kazumaproject.markdownnote.model.VerticalFontStyle
+import com.kazumaproject.markdownnote.model.VerticalPaperStyle
+import com.kazumaproject.markdownnote.model.VerticalTextSize
+import com.kazumaproject.markdownnote.model.WritingDirection
 import com.kazumaproject.markdownnote.other.MarkdownUtils
 import com.kazumaproject.markdownnote.other.MarkdownUtils.MarkdownFormatAction
+import com.kazumaproject.markdownnote.other.VerticalStyleConfig
 import com.kazumaproject.markdownnote.ui.components.MarkwonPreview
+import com.kazumaproject.markdownnote.ui.components.VerticalMarkdownWebView
 import com.kazumaproject.markdownnote.ui.components.rememberMarkdownPreview
 import com.kazumaproject.markdownnote.ui.theme.LocalStickyPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -96,14 +103,22 @@ fun UnifiedEditorScreen(
     editorMode: EditorMode,
     saveStatusText: String,
     markwonProvider: MarkwonProvider,
+    verticalFontStyle: VerticalFontStyle = VerticalFontStyle.MINCHO,
+    verticalPaperStyle: VerticalPaperStyle = VerticalPaperStyle.WASHI,
+    verticalTextSize: VerticalTextSize = VerticalTextSize.MEDIUM,
     onBack: () -> Unit,
     onBodyChange: (String) -> Unit,
     onModeChange: (EditorMode) -> Unit,
+    onToggleDirection: () -> Unit = {},
+    onVerticalFontChange: (VerticalFontStyle) -> Unit = {},
+    onVerticalPaperChange: (VerticalPaperStyle) -> Unit = {},
+    onVerticalSizeChange: (VerticalTextSize) -> Unit = {},
     onEmojiChange: (Int) -> Unit,
     onStickyColorChange: (StickyColor) -> Unit,
     onTogglePin: () -> Unit,
     onToggleBookmark: () -> Unit,
     onToggleTaskOccurrence: (Int) -> Unit,
+    onToggleTaskLine: (Int) -> Unit = {},
     onFloatNote: () -> Unit,
     onPinToWidget: () -> Unit,
     onExport: (ext: String, mime: String) -> Unit,
@@ -135,11 +150,28 @@ fun UnifiedEditorScreen(
     }
 
     val body = textFieldValue.text
-    val preview = if (editorMode == EditorMode.EDIT) null else key(note.id, markwon) {
+    val isVertical = note.writingDirectionEnum == WritingDirection.VERTICAL
+    val preview = if (isVertical || editorMode == EditorMode.EDIT) null else key(note.id, markwon) {
         rememberMarkdownPreview(markwon, body)
     }
     // A task index belongs to one revision of the source. Ignore taps on an old preview.
     val toggleTask = onToggleTaskOccurrence.takeIf { preview?.source == body }
+
+    val verticalStyle = remember(verticalFontStyle, verticalPaperStyle, verticalTextSize, palette.isDark, tokens) {
+        fun androidx.compose.ui.graphics.Color.toHex(): String =
+            String.format(Locale.US, "#%06X", 0xFFFFFF and this.toArgb())
+        VerticalStyleConfig(
+            fontStyle = verticalFontStyle,
+            paperStyle = verticalPaperStyle,
+            textSizePx = verticalTextSize.px,
+            isDark = palette.isDark,
+            backgroundHex = tokens.container.toHex(),
+            textHex = tokens.content.toHex(),
+            subTextHex = tokens.subContent.toHex(),
+            accentHex = tokens.accent.toHex(),
+            borderHex = tokens.border.toHex()
+        )
+    }
 
     // A floating IME can show its compact input strip over the toolbar while
     // reporting zero bottom inset. Use the target so normal keyboard animations
@@ -186,6 +218,32 @@ fun UnifiedEditorScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Text(text = MarkdownUtils.safeEmojiString(note.emojiUnicode), fontSize = 19.sp)
+            }
+
+            // Direction toggle pill (横 / 縦)
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (isVertical) tokens.accent else tokens.content.copy(alpha = 0.08f),
+                border = BorderStroke(1.dp, if (isVertical) tokens.accent else tokens.border),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onToggleDirection)
+            ) {
+                Text(
+                    text = if (isVertical) {
+                        stringResource(R.string.writing_dir_vertical_short)
+                    } else {
+                        stringResource(R.string.writing_dir_horizontal_short)
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isVertical) {
+                        if (palette.isDark) MaterialTheme.colorScheme.onPrimary else androidx.compose.ui.graphics.Color.White
+                    } else {
+                        tokens.content
+                    },
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                )
             }
 
             Spacer(Modifier.weight(1f))
@@ -372,15 +430,34 @@ fun UnifiedEditorScreen(
                 )
             }
             var stats by remember(note.id) { mutableStateOf(MarkdownUtils.TaskStats(0, 0)) }
-            LaunchedEffect(note.id, body) {
-                stats = withContext(Dispatchers.Default) { MarkdownUtils.countTasks(body) }
+            var charCount by remember(note.id) { mutableStateOf(0) }
+            LaunchedEffect(note.id, body, isVertical) {
+                withContext(Dispatchers.Default) {
+                    val t = MarkdownUtils.countTasks(body)
+                    val c = if (isVertical) MarkdownUtils.countJapaneseChars(body) else 0
+                    stats = t
+                    charCount = c
+                }
             }
-            if (stats.total > 0) {
-                Text(
-                    text = "✓ ${stats.done}/${stats.total}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = tokens.accent
-                )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (isVertical) {
+                    val sheets = String.format(Locale.US, "%.1f", MarkdownUtils.genkoSheetCount(charCount))
+                    Text(
+                        text = if (isJapanese) "${charCount}文字 · 原稿${sheets}枚" else "${charCount} chars · ${sheets}p",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.subContent
+                    )
+                }
+                if (stats.total > 0) {
+                    Text(
+                        text = "✓ ${stats.done}/${stats.total}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.accent
+                    )
+                }
             }
         }
 
@@ -401,30 +478,47 @@ fun UnifiedEditorScreen(
                 .fillMaxHeight(if (split && !sideBySide) 0.5f else 1f)
 
             if (editorMode != EditorMode.PREVIEW) {
+                val editorAlign = if (isVertical && split) Alignment.BottomEnd else Alignment.TopStart
                 EditorTextArea(
                     value = textFieldValue,
                     onValueChange = onEdit,
                     textColor = tokens.content,
                     hintColor = tokens.subContent,
                     cursorColor = tokens.accent,
-                    modifier = pane.align(Alignment.TopStart)
+                    modifier = pane.align(editorAlign)
                 )
             }
             if (editorMode != EditorMode.EDIT) {
-                val padding = when {
-                    sideBySide -> PaddingValues(14.dp)
-                    split -> PaddingValues(horizontal = 16.dp, vertical = 10.dp)
-                    else -> PaddingValues(horizontal = 18.dp, vertical = 14.dp)
-                }
-                Box(modifier = pane.align(Alignment.BottomEnd).padding(padding)) {
-                    MarkwonPreview(
-                        markwon = markwon,
-                        preview = preview,
-                        textColor = tokens.content,
-                        linkColor = tokens.accent,
-                        onToggleTask = toggleTask,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                if (isVertical) {
+                    // Hybrid vertical writing places live vertical preview at top/start and native editor below/end
+                    val previewAlign = if (split) Alignment.TopStart else Alignment.Center
+                    Box(modifier = pane.align(previewAlign)) {
+                        key(note.id) {
+                            VerticalMarkdownWebView(
+                                markdown = body,
+                                style = verticalStyle,
+                                preserveScrollOnEdit = true,
+                                onToggleTaskLine = onToggleTaskLine,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                } else {
+                    val padding = when {
+                        sideBySide -> PaddingValues(14.dp)
+                        split -> PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+                        else -> PaddingValues(horizontal = 18.dp, vertical = 14.dp)
+                    }
+                    Box(modifier = pane.align(Alignment.BottomEnd).padding(padding)) {
+                        MarkwonPreview(
+                            markwon = markwon,
+                            preview = preview,
+                            textColor = tokens.content,
+                            linkColor = tokens.accent,
+                            onToggleTask = toggleTask,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
             }
             if (sideBySide) {
@@ -434,20 +528,35 @@ fun UnifiedEditorScreen(
             }
         }
 
-        // Quick Markdown Formatting Toolbar
+        // Quick Markdown Formatting Toolbar (or Vertical Typography Reader Bar in Preview mode)
         if (editorMode != EditorMode.PREVIEW) {
-            val actions = listOf(
-                MarkdownFormatAction.H1 to "H1",
-                MarkdownFormatAction.H2 to "H2",
-                MarkdownFormatAction.BOLD to "B",
-                MarkdownFormatAction.ITALIC to "I",
-                MarkdownFormatAction.TASK to "☑",
-                MarkdownFormatAction.BULLET to "•",
-                MarkdownFormatAction.CODE to "</>",
-                MarkdownFormatAction.QUOTE to "“”",
-                MarkdownFormatAction.TABLE to if (isJapanese) "表" else "Tbl",
-                MarkdownFormatAction.MATH to "∑"
-            )
+            val actions = if (isVertical) {
+                listOf(
+                    MarkdownFormatAction.KAGI to "「」",
+                    MarkdownFormatAction.NIJU_KAGI to "『』",
+                    MarkdownFormatAction.ELLIPSIS to "……",
+                    MarkdownFormatAction.DASH to "——",
+                    MarkdownFormatAction.RUBY to if (isJapanese) "ルビ" else "Ruby",
+                    MarkdownFormatAction.H1 to "H1",
+                    MarkdownFormatAction.H2 to "H2",
+                    MarkdownFormatAction.TASK to "☑",
+                    MarkdownFormatAction.QUOTE to "引用",
+                    MarkdownFormatAction.BOLD to "B"
+                )
+            } else {
+                listOf(
+                    MarkdownFormatAction.H1 to "H1",
+                    MarkdownFormatAction.H2 to "H2",
+                    MarkdownFormatAction.BOLD to "B",
+                    MarkdownFormatAction.ITALIC to "I",
+                    MarkdownFormatAction.TASK to "☑",
+                    MarkdownFormatAction.BULLET to "•",
+                    MarkdownFormatAction.CODE to "</>",
+                    MarkdownFormatAction.QUOTE to "“”",
+                    MarkdownFormatAction.TABLE to if (isJapanese) "表" else "Tbl",
+                    MarkdownFormatAction.MATH to "∑"
+                )
+            }
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -486,6 +595,60 @@ fun UnifiedEditorScreen(
                     }
                 }
             }
+        } else if (isVertical) {
+            // Vertical reader typography bar (scrollable so narrow screens never clip labels)
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(tokens.content.copy(alpha = 0.06f))
+                    .padding(vertical = 7.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        VerticalFontStyle.entries.forEach { font ->
+                            val active = verticalFontStyle == font
+                            CompactOptionChip(
+                                label = if (isJapanese) font.labelJa else font.labelEn,
+                                active = active,
+                                activeColor = tokens.accent,
+                                textColor = tokens.content,
+                                onClick = { onVerticalFontChange(font) }
+                            )
+                        }
+                    }
+                }
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        VerticalPaperStyle.entries.forEach { paper ->
+                            val active = verticalPaperStyle == paper
+                            CompactOptionChip(
+                                label = if (isJapanese) paper.labelJa else paper.labelEn,
+                                active = active,
+                                activeColor = tokens.accent,
+                                textColor = tokens.content,
+                                onClick = { onVerticalPaperChange(paper) }
+                            )
+                        }
+                    }
+                }
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        VerticalTextSize.entries.forEach { sz ->
+                            val active = verticalTextSize == sz
+                            CompactOptionChip(
+                                label = if (isJapanese) sz.labelJa else sz.labelEn,
+                                active = active,
+                                activeColor = tokens.accent,
+                                textColor = tokens.content,
+                                onClick = { onVerticalSizeChange(sz) }
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -496,6 +659,32 @@ fun UnifiedEditorScreen(
                 onEmojiChange(codepoint)
                 showEmojiSheet = false
             }
+        )
+    }
+}
+
+@Composable
+private fun CompactOptionChip(
+    label: String,
+    active: Boolean,
+    activeColor: androidx.compose.ui.graphics.Color,
+    textColor: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = if (active) activeColor.copy(alpha = 0.2f) else androidx.compose.ui.graphics.Color.Transparent,
+        border = BorderStroke(1.dp, if (active) activeColor else textColor.copy(alpha = 0.16f)),
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+            color = if (active) activeColor else textColor,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
         )
     }
 }

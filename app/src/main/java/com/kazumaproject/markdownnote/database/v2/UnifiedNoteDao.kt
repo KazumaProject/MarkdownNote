@@ -41,6 +41,9 @@ interface UnifiedNoteDao {
     @Query("UPDATE notes SET stickyColor = :stickyColor, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateStickyColor(id: String, stickyColor: String, updatedAt: Long)
 
+    @Query("UPDATE notes SET writingDirection = :direction, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateWritingDirection(id: String, direction: String, updatedAt: Long)
+
     @Query("UPDATE notes SET isPinned = :isPinned, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updatePinned(id: String, isPinned: Boolean, updatedAt: Long)
 

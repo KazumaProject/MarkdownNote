@@ -8,6 +8,7 @@ import com.google.gson.JsonParser
 import com.kazumaproject.markdownnote.database.v2.UnifiedNoteEntity
 import com.kazumaproject.markdownnote.model.NoteStatus
 import com.kazumaproject.markdownnote.model.StickyColor
+import com.kazumaproject.markdownnote.model.WritingDirection
 import java.util.UUID
 
 object NoteBackupCodec {
@@ -27,6 +28,7 @@ object NoteBackupCodec {
                 addProperty("isBookmarked", note.isBookmarked)
                 addProperty("isPinned", note.isPinned)
                 addProperty("stickyColor", note.stickyColor)
+                addProperty("writingDirection", note.writingDirection)
             }
             array.add(obj)
         }
@@ -62,6 +64,7 @@ object NoteBackupCodec {
             val isBookmarked = obj.safeBoolean("isBookmarked") ?: false
             val isPinned = obj.safeBoolean("isPinned") ?: false
             val stickyColor = StickyColor.fromId(obj.safeString("stickyColor")).id
+            val writingDirection = WritingDirection.fromId(obj.safeString("writingDirection")).id
 
             result.add(
                 UnifiedNoteEntity(
@@ -72,6 +75,7 @@ object NoteBackupCodec {
                     isBookmarked = isBookmarked,
                     isPinned = isPinned,
                     stickyColor = stickyColor,
+                    writingDirection = writingDirection,
                     createdAt = createdAt,
                     updatedAt = updatedAt
                 )

@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import com.kazumaproject.markdownnote.database.v2.UnifiedNoteEntity
 import com.kazumaproject.markdownnote.model.FloatingWindowConfig
 import com.kazumaproject.markdownnote.model.StickyColor
+import com.kazumaproject.markdownnote.model.WritingDirection
 import com.kazumaproject.markdownnote.other.MarkdownUtils
 import com.kazumaproject.markdownnote.ui.theme.LocalStickyPalette
 
@@ -68,6 +69,7 @@ fun FloatingStickyCard(
     onResize: (dw: Float, dh: Float) -> Unit,
     onCycleOpacity: () -> Unit,
     onCycleColor: () -> Unit,
+    onToggleDirection: () -> Unit = {},
     onToggleEditMode: () -> Unit,
     onToggleMinimize: () -> Unit,
     onClose: () -> Unit,
@@ -133,9 +135,10 @@ fun FloatingStickyCard(
         }
     }
 
+    val isVertical = note.writingDirectionEnum == WritingDirection.VERTICAL
     val title = remember(note.body) { MarkdownUtils.extractTitle(note.body, "Sticky Note") }
-    val blocks = remember(note.body) {
-        MarkdownUtils.parseStickyPreviewBlocks(note.body, skipFirstLine = true, maxBlocks = 20)
+    val blocks = remember(note.body, isVertical) {
+        if (isVertical) emptyList() else MarkdownUtils.parseStickyPreviewBlocks(note.body, skipFirstLine = true, maxBlocks = 20)
     }
 
     Surface(
@@ -176,15 +179,28 @@ fun FloatingStickyCard(
                 )
 
                 Text(
-                    text = "${(config.opacity * 100).toInt()}%",
-                    color = tokens.subContent,
+                    text = if (isVertical) "縦" else "横",
+                    color = if (isVertical) tokens.accent else tokens.subContent,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .clickable(onClick = onCycleOpacity)
+                        .clickable(onClick = onToggleDirection)
                         .padding(horizontal = 4.dp, vertical = 2.dp)
                 )
+
+                if (config.widthDp >= 225) {
+                    Text(
+                        text = "${(config.opacity * 100).toInt()}%",
+                        color = tokens.subContent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onCycleOpacity)
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                }
 
                 Box(
                     modifier = Modifier
@@ -256,6 +272,15 @@ fun FloatingStickyCard(
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
+                    )
+                } else if (isVertical) {
+                    VerticalStickyCanvas(
+                        body = note.body,
+                        textColor = tokens.content,
+                        subColor = tokens.subContent,
+                        accentColor = tokens.accent,
+                        onToggleTaskLine = onToggleTaskLine,
+                        modifier = Modifier.fillMaxSize()
                     )
                 } else {
                     Column(
