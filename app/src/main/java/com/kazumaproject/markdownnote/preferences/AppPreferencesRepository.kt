@@ -11,6 +11,7 @@ import com.kazumaproject.markdownnote.model.AppThemeMode
 import com.kazumaproject.markdownnote.model.HomeLayoutMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
@@ -68,8 +69,13 @@ class AppPreferencesRepository @Inject constructor(
     }
 
     companion object {
+        fun observeWidgetNoteId(context: Context, appWidgetId: Int): Flow<String?> {
+            val key = stringPreferencesKey("widget_note_id_$appWidgetId")
+            return context.markdownNoteDataStore.data.map { it[key] }.distinctUntilChanged()
+        }
+
         suspend fun readWidgetNoteId(context: Context, appWidgetId: Int): String? {
-            return context.markdownNoteDataStore.data.first()[stringPreferencesKey("widget_note_id_$appWidgetId")]
+            return observeWidgetNoteId(context, appWidgetId).first()
         }
 
         suspend fun saveWidgetNoteId(context: Context, appWidgetId: Int, noteId: String) {

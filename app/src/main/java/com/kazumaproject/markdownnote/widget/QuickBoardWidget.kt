@@ -3,6 +3,7 @@ package com.kazumaproject.markdownnote.widget
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
@@ -33,6 +34,8 @@ import com.kazumaproject.markdownnote.model.NoteStatus
 import com.kazumaproject.markdownnote.other.MarkdownUtils
 import com.kazumaproject.markdownnote.ui.theme.stickyPaletteFor
 import dagger.hilt.android.EntryPointAccessors
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 
 class QuickBoardWidget : GlanceAppWidget() {
 
@@ -42,11 +45,11 @@ class QuickBoardWidget : GlanceAppWidget() {
             WidgetDatabaseEntryPoint::class.java
         ).markdownNoteDatabase().unifiedNoteDao()
 
-        val allActive = dao.getAllNotesOnce().filter { it.noteStatus == NoteStatus.ACTIVE }
-        val previewNotes = allActive.sortedWith(
-            compareByDescending<com.kazumaproject.markdownnote.database.v2.UnifiedNoteEntity> { it.isPinned }
-                .thenByDescending { it.updatedAt }
-        ).take(2)
+        // The DAO orders pinned notes first, then most recently updated.
+        val boardNotes = dao.observeAllNotes().map { notes ->
+            notes.asSequence().filter { it.noteStatus == NoteStatus.ACTIVE }.take(2).toList()
+        }
+        val initialNotes = boardNotes.first()
 
         val isDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
@@ -65,6 +68,7 @@ class QuickBoardWidget : GlanceAppWidget() {
         }
 
         provideContent {
+            val previewNotes = boardNotes.collectAsState(initialNotes).value
             Column(
                 modifier = GlanceModifier
                     .fillMaxSize()

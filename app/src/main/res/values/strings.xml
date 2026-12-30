@@ -30,6 +30,7 @@
     <string name="empty_notes_subtitle">Tap New note or Quick sticky to get started.</string>
 
     <string name="widget_single_name">Sticky Note (2×2)</string>
+    <string name="widget_choose_note">Tap to choose a note</string>
     <string name="widget_single_description">Pin an interactive Markdown sticky note to your home screen.</string>
     <string name="widget_board_name">Sticky Board (4×2)</string>
     <string name="widget_board_description">View pinned notes and create new notes or quick stickies.</string>

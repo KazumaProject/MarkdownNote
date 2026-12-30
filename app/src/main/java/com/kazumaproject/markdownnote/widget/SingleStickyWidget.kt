@@ -1,9 +1,10 @@
 package com.kazumaproject.markdownnote.widget
 
+import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
-import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
@@ -35,6 +36,7 @@ import androidx.glance.text.TextDecoration
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.kazumaproject.markdownnote.MainActivity
+import com.kazumaproject.markdownnote.R
 import com.kazumaproject.markdownnote.model.NoteStatus
 import com.kazumaproject.markdownnote.model.StickyColor
 import com.kazumaproject.markdownnote.other.MarkdownUtils
@@ -42,47 +44,53 @@ import com.kazumaproject.markdownnote.preferences.AppPreferencesRepository
 import com.kazumaproject.markdownnote.ui.theme.stickyPaletteFor
 import com.kazumaproject.markdownnote.model.AppThemeMode
 import dagger.hilt.android.EntryPointAccessors
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 
 class SingleStickyWidget : GlanceAppWidget() {
 
+    override suspend fun onDelete(context: Context, id: GlanceId) {
+        // Glance owns the broadcast's pending result and awaits this cleanup.
+        val appWidgetId = GlanceAppWidgetManager(context).getAppWidgetId(id)
+        AppPreferencesRepository.deleteWidgetNoteId(context, appWidgetId)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val appWidgetId = runCatching {
-            GlanceAppWidgetManager(context).getAppWidgetId(id)
-        }.getOrDefault(-1)
+        val appWidgetId = GlanceAppWidgetManager(context).getAppWidgetId(id)
 
         val dao = EntryPointAccessors.fromApplication(
             context.applicationContext,
             WidgetDatabaseEntryPoint::class.java
         ).markdownNoteDatabase().unifiedNoteDao()
 
-        val assignedId = if (appWidgetId >= 0) {
-            AppPreferencesRepository.readWidgetNoteId(context, appWidgetId)
-        } else null
-
-        val note = assignedId?.let { dao.getNoteById(it) }
-            ?.takeIf { it.noteStatus != NoteStatus.TRASH }
-            ?: dao.getAllNotesOnce().firstOrNull { it.noteStatus == NoteStatus.ACTIVE }
+        // Glance can reuse this composition across updates, including reconfiguration.
+        val assignedNote = AppPreferencesRepository.observeWidgetNoteId(context, appWidgetId)
+            .flatMapLatest { noteId ->
+                if (noteId == null) flowOf(null) else dao.observeNoteById(noteId)
+            }
+        val initialNote = assignedNote.first()
 
         val isDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
         val palette = stickyPaletteFor(AppThemeMode.SYSTEM, isDark)
-        val stickyColor = note?.stickyColorEnum?.let {
-            if (it == StickyColor.NONE) StickyColor.CREAM else it
-        } ?: StickyColor.CREAM
-        val tokens = palette.get(stickyColor)
-
-        val bg = ColorProvider(tokens.container)
-        val fg = ColorProvider(tokens.content)
-        val sub = ColorProvider(tokens.subContent)
-        val accent = ColorProvider(tokens.accent)
 
         provideContent {
+            val note = assignedNote.collectAsState(initialNote).value
+                ?.takeUnless { it.noteStatus == NoteStatus.TRASH }
+            val stickyColor = note?.stickyColorEnum?.takeUnless { it == StickyColor.NONE }
+                ?: StickyColor.CREAM
+            val tokens = palette.get(stickyColor)
+            val bg = ColorProvider(tokens.container)
+            val fg = ColorProvider(tokens.content)
+            val sub = ColorProvider(tokens.subContent)
+            val accent = ColorProvider(tokens.accent)
+
             if (note == null) {
-                val openIntent = Intent(context, MainActivity::class.java).apply {
-                    putExtra(MainActivity.EXTRA_CREATE_QUICK_STICKY, true)
+                val openIntent = Intent(context, StickyWidgetConfigActivity::class.java).apply {
+                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
                 }
                 Column(
                     modifier = GlanceModifier
@@ -97,7 +105,7 @@ class SingleStickyWidget : GlanceAppWidget() {
                     Text(text = "📌", style = TextStyle(fontSize = 26.sp))
                     Spacer(GlanceModifier.height(6.dp))
                     Text(
-                        text = "Tap to create sticky",
+                        text = context.getString(R.string.widget_choose_note),
                         style = TextStyle(color = fg, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     )
                 }
@@ -266,20 +274,4 @@ class SingleStickyWidget : GlanceAppWidget() {
 
 class SingleStickyWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = SingleStickyWidget()
-
-    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
-        super.onDeleted(context, appWidgetIds)
-        val pendingResult = goAsync()
-        val appContext = context.applicationContext
-        val ids = appWidgetIds.copyOf()
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                ids.forEach { appWidgetId ->
-                    runCatching { AppPreferencesRepository.deleteWidgetNoteId(appContext, appWidgetId) }
-                }
-            } finally {
-                pendingResult.finish()
-            }
-        }
-    }
 }

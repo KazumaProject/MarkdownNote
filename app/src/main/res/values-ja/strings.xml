@@ -30,6 +30,7 @@
     <string name="empty_notes_subtitle">「新規メモ」または「クイック付箋」から作成できます。</string>
 
     <string name="widget_single_name">付箋メモ (2×2)</string>
+    <string name="widget_choose_note">タップしてノートを選択</string>
     <string name="widget_single_description">ホーム画面にチェック操作可能な付箋メモを貼れます。</string>
     <string name="widget_board_name">付箋ボード (4×2)</string>
     <string name="widget_board_description">ピン留めメモの確認と新規作成・クイック付箋の起動。</string>
